@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ciryon/basecamper/internal/bc"
+	"github.com/ciryon/basecamper/internal/render"
 )
 
 type focus int
@@ -46,12 +48,19 @@ type Model struct {
 	theme  string // configured theme name
 	w, h   int
 
+	// DownloadDir is where attachments are saved.
+	DownloadDir string
+	// Avatars shows people's pictures next to their names, where the
+	// terminal can draw real pictures.
+	Avatars bool
 	// Images turns on picture thumbnails in chats.
 	Images       bool
 	thumbs       map[string]*thumb
 	cellW, cellH int // pixel size of a terminal cell, when known
 	imgs         []tea.Image
-	mainX        int // column where the main panel starts
+	imgProto     string // how the terminal draws pictures, once known
+	imgGen       int    // bumped to send pictures to the terminal again
+	mainX        int    // column where the main panel starts
 
 	me        bc.Person
 	projects  []bc.Project
@@ -77,13 +86,14 @@ type Model struct {
 	lastInput time.Time
 	lastPoll  time.Time
 	nextTemp  int64
+	lastDir   string // folder the last attached file came from
 }
 
 // New builds the model. allow is the write_allow list (empty = unrestricted).
 func New(client bc.Client, allow []int64, theme string) *Model {
 	return &Model{
 		client: client, allow: allow, th: ThemeByName(theme), theme: theme,
-		thumbs: map[string]*thumb{},
+		thumbs: map[string]*thumb{}, DownloadDir: downloadDir(),
 		unread: map[string]int{}, seen: map[string]time.Time{}, chats: map[string]*chatView{},
 		loading: true, lastInput: time.Now(), nextTemp: -1,
 	}
@@ -112,6 +122,7 @@ type postedMsg struct {
 	key    string
 	tempID int64
 	text   string
+	file   string // set when the post was a file upload
 	line   bc.Line
 	err    error
 }
@@ -119,6 +130,8 @@ type postedMsg struct {
 type tickMsg time.Time
 
 type openedMsg struct{ err error }
+
+type readMsg struct{ err error }
 
 func tick() tea.Cmd {
 	return tea.Tick(pollEvery, func(t time.Time) tea.Msg { return tickMsg(t) })
@@ -167,7 +180,7 @@ func (m *Model) fetchLines(room bc.Room, page int) tea.Cmd {
 }
 
 func (m *Model) post(room bc.Room, text string, tempID int64) tea.Cmd {
-	content, isHTML := withMentions(text, m.chat.people(m.me))
+	content, isHTML := compose(text, m.chat.people(m.me), false)
 	c := m.client
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -189,6 +202,24 @@ func openURL(url string) tea.Cmd {
 	return tea.Batch(copyCmd, func() tea.Msg {
 		return openedMsg{err: exec.Command("xdg-open", url).Start()}
 	})
+}
+
+// markRead tells Basecamp the room was read, when Basecamp thinks it was not.
+func (m *Model) markRead(r bc.Room) tea.Cmd {
+	circle := fmt.Sprintf("circle/%d", r.BucketID)
+	if m.unread[r.Key()] == 0 && (r.Kind != bc.Ping || m.unread[circle] == 0) {
+		return nil
+	}
+	delete(m.unread, r.Key())
+	if r.Kind == bc.Ping {
+		delete(m.unread, circle)
+	}
+	c := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return readMsg{err: c.MarkRead(ctx, r)}
+	}
 }
 
 // ---- state helpers ----
@@ -272,7 +303,7 @@ func (m *Model) openRoom(r bc.Room) tea.Cmd {
 	m.seen[r.Key()] = r.UpdatedAt
 	m.side.build(m)
 	m.side.selectKey("r" + r.Key())
-	cmds := []tea.Cmd{m.setFocus(focusComposer)}
+	cmds := []tea.Cmd{m.setFocus(focusComposer), m.markRead(r)}
 	if !c.fetching {
 		c.fetching = true
 		cmds = append(cmds, m.fetchLines(r, 1))
@@ -376,6 +407,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.side.build(m)
+		if m.chat != nil {
+			// New messages in the conversation on screen are read already.
+			return m, m.markRead(m.chat.room)
+		}
+		return m, nil
+
+	case readMsg:
+		if msg.err != nil {
+			m.setStatus("Could not mark as read on Basecamp: "+errText(msg.err), true)
+		}
 		return m, nil
 
 	case linesMsg:
@@ -417,6 +458,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.ImageSupportMsg:
 		m.cellW, m.cellH = msg.CellWidth, msg.CellHeight
+		m.imgProto = msg.Protocol.String()
 		return m, nil
 
 	case postedMsg:
@@ -431,14 +473,58 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.setStatus("Not sent: "+errText(msg.err), true)
 			}
-			if strings.TrimSpace(c.ta.Value()) == "" {
+			if msg.file != "" {
+				c.stage(msg.file) // keep the file for another try
+			} else if strings.TrimSpace(c.ta.Value()) == "" && c.editing == 0 {
 				c.ta.SetValue(msg.text) // give the text back for another try
 			}
 			return m, nil
 		}
 		c.merge([]bc.Line{msg.line})
 		m.seen[msg.key] = msg.line.At
+		if msg.file != "" {
+			m.setStatus("Sent "+filepath.Base(msg.file), false)
+			return m, m.loadImages(c)
+		}
 		return m, nil
+
+	case editedMsg:
+		c, ok := m.chats[msg.key]
+		if !ok {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.setStatus("Not saved: "+errText(msg.err), true)
+			if c.editing == 0 && strings.TrimSpace(c.ta.Value()) == "" {
+				c.editing = msg.id // back into the edit, with the text
+				c.ta.SetValue(msg.text)
+			}
+			return m, nil
+		}
+		c.merge([]bc.Line{msg.line})
+		delete(c.cache, msg.line.ID)
+		m.setStatus("Message edited", false)
+		return m, nil
+
+	case savedMsg:
+		switch {
+		case msg.err != nil:
+			m.setStatus("Download failed: "+errText(msg.err), true)
+		case len(msg.paths) == 1:
+			m.setStatus("Saved "+tildePath(msg.paths[0]), false)
+		default:
+			m.setStatus(fmt.Sprintf("Saved %d files to %s", len(msg.paths), tildePath(filepath.Dir(msg.paths[0]))), false)
+		}
+		return m, nil
+
+	case tea.PasteMsg:
+		// A file dragged onto the terminal arrives as its path, pasted.
+		if c := m.chat; c != nil && c.canWrite && c.picker == nil && c.search == nil && m.switcher == nil && !m.help && m.focus != focusSidebar {
+			if files := droppedFiles(msg.Content); len(files) > 0 {
+				c.stage(files...)
+				return m, m.setFocus(focusComposer)
+			}
+		}
 
 	case openedMsg:
 		if msg.err != nil {
@@ -475,6 +561,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.switcher.input, cmd = m.switcher.input.Update(msg)
 		m.switcher.filter()
+		return m, cmd
+	}
+	if m.chat != nil && m.chat.picker != nil {
+		var cmd tea.Cmd
+		m.chat.picker.in, cmd = m.chat.picker.in.Update(msg)
+		m.chat.picker.filter()
 		return m, cmd
 	}
 	if m.chat != nil && m.chat.search != nil {
@@ -517,9 +609,21 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "f1":
 		m.help = true
 		return nil
+	case "ctrl+l":
+		// The terminal can lose pictures (tmux drops them while it redraws,
+		// a new terminal attaches): send them again under a new name.
+		m.imgGen++
+		m.setStatus("Pictures sent again", false)
+		return nil
 	case "ctrl+j":
 		m.switcher = newSwitcher(m)
 		return nil
+	}
+	if m.chat != nil && m.chat.picker != nil {
+		return m.keyPicker(msg, k)
+	}
+	if k == "ctrl+o" && m.chat != nil && m.chat.search == nil && m.focus != focusSidebar {
+		return m.openPicker()
 	}
 	if m.chat != nil && m.chat.search != nil {
 		return m.keySearch(msg, k)
@@ -719,6 +823,25 @@ func (m *Model) keyMessages(k string) tea.Cmd {
 		return m.setFocus(focusSidebar)
 	case "right", "enter", "i", "l":
 		return m.setFocus(focusComposer)
+	case "e":
+		return m.startEdit()
+	case "d":
+		l, ok := c.selectedLine()
+		if !ok {
+			return nil
+		}
+		var atts []bc.Attachment
+		for _, a := range l.Attachments {
+			if a.URL != "" {
+				atts = append(atts, a)
+			}
+		}
+		if len(atts) == 0 {
+			m.setStatus("No file on this message to download", true)
+			return nil
+		}
+		m.setStatus("Downloading…", false)
+		return m.save(atts, m.DownloadDir)
 	case "o", "y":
 		if l, ok := c.selectedLine(); ok && l.AppURL != "" {
 			if k == "y" {
@@ -737,14 +860,32 @@ func (m *Model) keyComposer(msg tea.KeyPressMsg, k string) tea.Cmd {
 	switch k {
 	case "enter":
 		text := strings.TrimSpace(c.ta.Value())
-		if text == "" {
-			return nil
+		if c.editing != 0 {
+			if text == "" {
+				m.setStatus("An edited message cannot be empty (esc cancels)", true)
+				return nil
+			}
+			id := c.editing
+			m.endEdit()
+			m.setStatus("Saving…", false)
+			return m.edit(c.room, id, text)
 		}
-		c.ta.Reset()
-		id := m.nextTemp
-		m.nextTemp--
-		c.lines = append(c.lines, bc.Line{ID: id, Author: m.me, At: time.Now(), Content: text})
-		return m.post(c.room, text, id)
+		var cmds []tea.Cmd
+		for _, f := range c.staged {
+			id := m.nextTemp
+			m.nextTemp--
+			c.lines = append(c.lines, bc.Line{ID: id, Author: m.me, At: time.Now(), Content: "▤ " + filepath.Base(f) + " (uploading…)"})
+			cmds = append(cmds, m.upload(c.room, f, id))
+		}
+		c.staged = nil
+		if text != "" {
+			c.ta.Reset()
+			id := m.nextTemp
+			m.nextTemp--
+			c.lines = append(c.lines, bc.Line{ID: id, Author: m.me, At: time.Now(), Content: text})
+			cmds = append(cmds, m.post(c.room, text, id))
+		}
+		return tea.Batch(cmds...)
 	case "tab":
 		if rest := c.completion(m.me); rest != "" {
 			c.ta.InsertString(rest + " ")
@@ -754,6 +895,15 @@ func (m *Model) keyComposer(msg tea.KeyPressMsg, k string) tea.Cmd {
 		c.ta.InsertString("\n")
 		return nil
 	case "esc":
+		switch {
+		case c.editing != 0:
+			m.endEdit()
+			m.setStatus("Edit cancelled", false)
+			return nil
+		case len(c.staged) > 0:
+			c.staged = c.staged[:len(c.staged)-1]
+			return nil
+		}
 		return m.setFocus(focusSidebar)
 	case "left":
 		if c.ta.Value() == "" {
@@ -826,10 +976,21 @@ func (m *Model) footer() string {
 		hs = []hint{{"↑↓", "previous / next match"}, {"enter", "stay here"}, {"esc", "cancel"}}
 	case m.focus == focusSidebar:
 		hs = []hint{{"↑↓", "move"}, {"enter", "open"}, {"tab", "next section"}, {"ctrl+j", "jump"}, {"?", "help"}, {"q", "quit"}}
+	case m.chat != nil && m.chat.picker != nil:
+		hs = []hint{{"↑↓", "choose"}, {"tab", "complete"}, {"enter", "attach"}, {"esc", "cancel"}}
 	case m.focus == focusMessages:
-		hs = []hint{{"↑↓", "select"}, {"/", "search"}, {"o", "open"}, {"y", "copy link"}, {"→", "write"}, {"←", "sidebar"}, {"?", "help"}}
+		hs = []hint{{"↑↓", "select"}, {"/", "search"}}
+		if l, ok := m.chat.selectedLine(); ok && l.ID > 0 && l.Author.ID == m.me.ID && strings.TrimSpace(l.Content) != "" {
+			hs = append(hs, hint{"e", "edit"})
+		}
+		if l, ok := m.chat.selectedLine(); ok && len(l.Attachments) > 0 {
+			hs = append(hs, hint{"d", "download"})
+		}
+		hs = append(hs, hint{"o", "open"}, hint{"y", "copy link"}, hint{"→", "write"}, hint{"←", "sidebar"}, hint{"?", "help"})
+	case m.focus == focusComposer && m.chat != nil && m.chat.editing != 0:
+		hs = []hint{{"enter", "save"}, {"alt+enter", "new line"}, {"esc", "cancel edit"}, {"F1", "help"}}
 	case m.focus == focusComposer:
-		hs = []hint{{"enter", "send"}, {"alt+enter", "new line"}, {"↑", "messages"}, {"esc", "sidebar"}, {"ctrl+j", "jump"}, {"F1", "help"}}
+		hs = []hint{{"enter", "send"}, {"alt+enter", "new line"}, {"ctrl+o", "attach"}, {"↑", "messages"}, {"esc", "sidebar"}, {"ctrl+j", "jump"}, {"F1", "help"}}
 	case m.focus == focusProject:
 		hs = []hint{{"←→↑↓", "choose"}, {"enter", "open"}, {"esc", "sidebar"}, {"ctrl+j", "jump"}, {"?", "help"}}
 	}
@@ -926,10 +1087,58 @@ func (m *Model) View() tea.View {
 	if m.switcher != nil {
 		screen = overlay(screen, m.switcher.view(m.th), m.w, m.h)
 	} else if m.help {
-		screen = overlay(screen, helpBox(m.th), m.w, m.h)
+		screen = overlay(screen, helpBox(m.th, m.pictureNote()), m.w, m.h)
 	} else {
 		v.Images = m.imgs // pictures would cover an overlay
 	}
 	v.Content = screen
 	return v
+}
+
+// pictureNote says how pictures are drawn, for the help box.
+func (m *Model) pictureNote() string {
+	switch {
+	case !m.Images:
+		return "pictures: off (no_images)"
+	case m.imgProto == "":
+		return "pictures: checking the terminal…"
+	}
+	return "pictures: " + strings.ToLower(m.imgProto)
+}
+
+// startEdit puts the selected message, when it is yours, into the composer.
+func (m *Model) startEdit() tea.Cmd {
+	c := m.chat
+	l, ok := c.selectedLine()
+	switch {
+	case !ok || l.ID <= 0:
+		return nil
+	case !c.canWrite:
+		m.setStatus("Read-only here", true)
+		return nil
+	case l.Author.ID != m.me.ID:
+		m.setStatus("You can only edit your own messages", true)
+		return nil
+	case strings.TrimSpace(l.Content) == "":
+		m.setStatus("A file has no text to edit", true)
+		return nil
+	}
+	if c.editing == 0 {
+		c.draft = c.ta.Value()
+	}
+	c.editing = l.ID
+	c.ta.SetValue(render.Source(l.Content))
+	c.ta.MoveToEnd()
+	c.ta.CursorEnd()
+	return m.setFocus(focusComposer)
+}
+
+// endEdit leaves edit mode and brings back what was being written before.
+func (m *Model) endEdit() {
+	c := m.chat
+	c.editing = 0
+	c.ta.SetValue(c.draft)
+	c.ta.MoveToEnd()
+	c.ta.CursorEnd()
+	c.draft = ""
 }

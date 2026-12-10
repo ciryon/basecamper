@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +37,10 @@ type chatView struct {
 	viewH      int
 	ta         textarea.Model
 	canWrite   bool
+	editing    int64       // ID of the line being edited in the composer; 0 = writing a new one
+	draft      string      // what was in the composer before the edit began
+	staged     []string    // files to send with the next enter
+	picker     *filePicker // non-nil while choosing a file to attach
 
 	cacheW int
 	cache  map[int64]string
@@ -287,7 +293,12 @@ func (c *chatView) messages(m *Model, w, h int, focused bool) []string {
 			if l.ID < 0 {
 				stamp = "sending…"
 			}
-			rows = append(rows, gutter+name.Render(l.Author.Name)+"  "+th.dim().Render(stamp))
+			face := ""
+			if l.Author.Avatar != "" && m.avatars() {
+				face = strings.Repeat(" ", avatarCols+1)
+				pending = append(pending, placed{url: l.Author.Avatar, x: 2, y: len(rows), cols: avatarCols, rows: 1})
+			}
+			rows = append(rows, gutter+face+name.Render(l.Author.Name)+"  "+th.dim().Render(stamp))
 		}
 		body := c.body(l, bodyW, th)
 		if l.ID < 0 {
@@ -337,7 +348,11 @@ func (c *chatView) messages(m *Model, w, h int, focused bool) []string {
 	}
 	for _, p := range pending {
 		p.y += len(out) - top
-		if p.y+thumbRows > 0 && p.y < h {
+		tall := thumbRows
+		if p.rows > 0 {
+			tall = p.rows
+		}
+		if p.y+tall > 0 && p.y < h {
 			c.placed = append(c.placed, p)
 		}
 	}
@@ -377,6 +392,15 @@ func (c *chatView) composer(m *Model, w int, focused bool) []string {
 	if !c.canWrite {
 		return []string{rule, " " + th.dim().Render("⊘ Read-only here — basecamper may only post in projects listed in write_allow")}
 	}
+	if c.picker != nil {
+		return c.picker.lines(th, w)
+	}
+	if c.editing != 0 {
+		label := " editing your message "
+		hint := th.dim().Render("enter save · esc cancel")
+		rule = th.fg(th.Accent2).Render("──") + th.fg(th.Accent2).Bold(true).Render(label) + hint + " " +
+			th.fg(th.Accent2).Render(strings.Repeat("─", max(0, w-3-len(label)-ansi.StringWidth(hint))))
+	}
 	if q, ok := c.mentionQuery(); ok && focused {
 		var names []string
 		for i, p := range matchPeople(c.people(m.me), q) {
@@ -400,6 +424,17 @@ func (c *chatView) composer(m *Model, w int, focused bool) []string {
 		prompt = th.accent().Bold(true).Render("›")
 	}
 	out := []string{rule}
+	for i, f := range c.staged {
+		size := ""
+		if fi, err := os.Stat(f); err == nil {
+			size = "  " + humanSize(fi.Size())
+		}
+		row := " " + th.fg(th.Accent2).Render("▤ ") + th.text().Render(ansi.Truncate(filepath.Base(f), max(8, w-40), "…")) + th.dim().Render(size)
+		if i == len(c.staged)-1 {
+			row += th.dim().Render("   enter sends · esc removes")
+		}
+		out = append(out, fit(row, w))
+	}
 	for i, ln := range strings.Split(c.ta.View(), "\n") {
 		if i == 0 {
 			out = append(out, " "+prompt+" "+ln)

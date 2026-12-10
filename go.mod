@@ -9,6 +9,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/basecamp/basecamp-sdk/go v0.43.0
 	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/yuin/goldmark v1.8.7
 	golang.org/x/image v0.48.0
 	golang.org/x/net v0.64.0
 )

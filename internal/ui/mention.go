@@ -70,12 +70,24 @@ func withMentions(text string, people []bc.Person) (string, bool) {
 	if !strings.Contains(text, "@") {
 		return text, false
 	}
+	out, found := mentionTags(html.EscapeString(text), people, html.EscapeString)
+	if !found {
+		return text, false
+	}
+	return strings.ReplaceAll(out, "\n", "<br>"), true
+}
+
+// mentionTags replaces "@Name" in escaped HTML text with mention tags. esc is
+// how names were escaped in it.
+func mentionTags(out string, people []bc.Person, esc func(string) string) (string, bool) {
+	if !strings.Contains(out, "@") {
+		return out, false
+	}
 	ps := append([]bc.Person(nil), people...)
 	sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].Name) > len(ps[j].Name) }) // longest names first
-	out := html.EscapeString(text)
 	found := false
 	for _, p := range ps {
-		needle := strings.ToLower("@" + html.EscapeString(p.Name))
+		needle := strings.ToLower("@" + esc(p.Name))
 		tag := `<bc-attachment sgid="` + html.EscapeString(p.SGID) + `"></bc-attachment>`
 		for from := 0; ; {
 			i := strings.Index(strings.ToLower(out[from:]), needle)
@@ -94,10 +106,7 @@ func withMentions(text string, people []bc.Person) (string, bool) {
 			found = true
 		}
 	}
-	if !found {
-		return text, false
-	}
-	return strings.ReplaceAll(out, "\n", "<br>"), true
+	return out, found
 }
 
 func isWordByte(b byte) bool {

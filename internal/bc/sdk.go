@@ -2,10 +2,15 @@ package bc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/basecamp/basecamp-sdk/go/pkg/basecamp"
 )
@@ -13,6 +18,9 @@ import (
 // SDK implements Client over the official Basecamp Go SDK.
 type SDK struct {
 	ac *basecamp.AccountClient
+
+	mu       sync.Mutex
+	readable map[string][]string // unread key -> what to mark read, from the last Unreads
 }
 
 // NewSDK builds a client for one account.
@@ -36,7 +44,7 @@ func person(p *basecamp.Person) Person {
 	if p == nil {
 		return Person{Name: "Someone"}
 	}
-	return Person{ID: p.ID, Name: clean(p.Name), SGID: p.AttachableSGID}
+	return Person{ID: p.ID, Name: clean(p.Name), SGID: p.AttachableSGID, Avatar: p.AvatarURL}
 }
 
 func (s *SDK) Me(ctx context.Context) (Person, error) {
@@ -175,6 +183,22 @@ func (s *SDK) Post(ctx context.Context, room Room, content string, html bool, uu
 	return line(*l), nil
 }
 
+func (s *SDK) Edit(ctx context.Context, room Room, lineID int64, html string) (Line, error) {
+	l, err := s.ac.Campfires().UpdateLine(ctx, room.ID, lineID, html)
+	if err != nil {
+		return Line{}, err
+	}
+	return line(*l), nil
+}
+
+func (s *SDK) Upload(ctx context.Context, room Room, name, contentType string, data io.Reader) (Line, error) {
+	l, err := s.ac.Campfires().CreateUpload(ctx, room.ID, name, contentType, data)
+	if err != nil {
+		return Line{}, err
+	}
+	return line(*l), nil
+}
+
 // maxDownload caps what Download reads; thumbnails do not need more.
 const maxDownload = 25 << 20
 
@@ -185,6 +209,37 @@ func (s *SDK) Download(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer res.Body.Close()
 	return io.ReadAll(io.LimitReader(res.Body, maxDownload))
+}
+
+// Avatar fetches a picture without signing in: avatars live on a public file
+// host, and the sign-in token is only ever sent to Basecamp's API.
+func (s *SDK) Avatar(ctx context.Context, url string) ([]byte, error) {
+	if !strings.HasPrefix(url, "https://") {
+		return nil, errors.New("not an https address")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("avatar: %s", res.Status)
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 5<<20))
+}
+
+func (s *SDK) Save(ctx context.Context, url string, w io.Writer) error {
+	res, err := s.ac.DownloadURL(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	_, err = io.Copy(w, res.Body)
+	return err
 }
 
 var (
@@ -198,6 +253,17 @@ func (s *SDK) Unreads(ctx context.Context) (map[string]int, error) {
 		return nil, err
 	}
 	out := map[string]int{}
+	readable := map[string][]string{}
+	defer func() {
+		s.mu.Lock()
+		s.readable = readable
+		s.mu.Unlock()
+	}()
+	note := func(key, sgid string) {
+		if sgid != "" {
+			readable[key] = append(readable[key], sgid)
+		}
+	}
 	for _, n := range res.Unreads {
 		count := int(n.UnreadCount)
 		if count < 1 {
@@ -207,10 +273,39 @@ func (s *SDK) Unreads(ctx context.Context) (map[string]int, error) {
 			id, _ := strconv.ParseInt(m[1], 10, 64)
 			out[Room{Kind: Campfire, ID: id}.Key()] += count
 			out[Room{Kind: Ping, ID: id}.Key()] += count
+			note(Room{Kind: Campfire, ID: id}.Key(), n.ReadableSGID)
+			note(Room{Kind: Ping, ID: id}.Key(), n.ReadableSGID)
 		} else if m := circleURL.FindStringSubmatch(n.AppURL); m != nil {
 			id, _ := strconv.ParseInt(m[1], 10, 64)
 			out["circle/"+strconv.FormatInt(id, 10)] += count
+			note("circle/"+strconv.FormatInt(id, 10), n.ReadableSGID)
 		}
 	}
 	return out, nil
+}
+
+func (s *SDK) MarkRead(ctx context.Context, room Room) error {
+	keys := []string{room.Key()}
+	if room.Kind == Ping {
+		keys = append(keys, "circle/"+strconv.FormatInt(room.BucketID, 10))
+	}
+	s.mu.Lock()
+	seen := map[string]bool{}
+	var sgids []string
+	for _, k := range keys {
+		for _, g := range s.readable[k] {
+			if !seen[g] {
+				seen[g] = true
+				sgids = append(sgids, g)
+			}
+		}
+		delete(s.readable, k)
+	}
+	s.mu.Unlock()
+	for _, g := range sgids {
+		if err := s.ac.MyNotifications().MarkReadableRead(ctx, g); err != nil {
+			return err
+		}
+	}
+	return nil
 }

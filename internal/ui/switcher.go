@@ -134,7 +134,7 @@ func overlay(base, box string, w, h int) string {
 	).Render()
 }
 
-func helpBox(th Theme) string {
+func helpBox(th Theme, note string) string {
 	k := func(keys, what string) string {
 		return " " + th.accent().Render(fit(keys, 16)) + th.text().Render(what)
 	}
@@ -155,24 +155,28 @@ func helpBox(th Theme) string {
 		k("tab / shift+tab", "next / previous section"),
 		k("●", "unread, or new since basecamper started"),
 		k("r", "refresh now"),
+		k("ctrl+l", "send pictures to the terminal again"),
 		"",
 		h("Messages"),
 		k("↑ ↓", "select a message; ↑ at the top loads older ones"),
 		k("pgup / pgdn", "move a screenful"),
 		k("home / end", "oldest loaded / newest"),
 		k("o", "open the selected message in the browser"),
+		k("e", "edit the selected message, when it is yours"),
+		k("d", "download its files to your Downloads folder"),
 		k("y", "copy its link"),
 		"",
 		h("Composer"),
 		k("enter", "send"),
 		k("alt+enter", "new line"),
 		k("@ then tab", "mention someone"),
+		k("ctrl+o", "attach a file (or drag one onto the terminal)"),
 		k("↑", "from the first line: browse messages"),
 		"",
 		h("Project page"),
 		k("← → ↑ ↓", "choose a tool"),
 		k("enter", "open Campfire here; other tools open in the browser"),
 	}
-	lines = append(lines, "", th.dim().Render(" esc or ? to close"))
+	lines = append(lines, "", th.dim().Render(" esc or ? to close")+th.faint().Render("   ·   "+note))
 	return th.panel("Keys", lines, 72, len(lines)+2, true)
 }

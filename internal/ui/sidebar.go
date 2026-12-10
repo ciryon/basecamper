@@ -50,11 +50,6 @@ type sidebar struct {
 	all      bool // ignore folding entirely (used to list everything for the switcher)
 }
 
-const (
-	recentPing = 30 * 24 * time.Hour
-	minPings   = 6
-)
-
 // roomLabel is how a room is named in lists.
 func roomLabel(r bc.Room) string {
 	if r.Kind == bc.Ping {
@@ -114,12 +109,9 @@ func (s *sidebar) build(m *Model) {
 			items = append(items, item{kind: itemMore, section: name, label: "▴ show fewer"})
 		}
 	}
-	section("Pings", m.pings, func(i int, r bc.Room) bool {
-		return i < minPings || now.Sub(r.UpdatedAt) <= recentPing
-	}, "older pings")
-	section("Campfires", m.campfires, func(_ int, r bc.Room) bool {
-		return !r.UpdatedAt.Before(midnight)
-	}, "quiet today")
+	today := func(_ int, r bc.Room) bool { return !r.UpdatedAt.Before(midnight) }
+	section("Pings", m.pings, today, "quiet today")
+	section("Campfires", m.campfires, today, "quiet today")
 	if len(m.projects) > 0 {
 		items = append(items, item{kind: itemHeader, label: "Projects"})
 		ps := append([]bc.Project(nil), m.projects...)

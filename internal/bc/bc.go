@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 )
@@ -20,9 +21,10 @@ const (
 
 // Person is someone who wrote a line or takes part in a ping.
 type Person struct {
-	ID   int64
-	Name string
-	SGID string // attachable_sgid, used for @mentions
+	ID     int64
+	Name   string
+	SGID   string // attachable_sgid, used for @mentions
+	Avatar string // address of the person's picture
 }
 
 // Room is a chat: a project's campfire or a ping.
@@ -92,8 +94,19 @@ type Client interface {
 	// Post sends a line; html says content is HTML rather than plain text.
 	// uuid makes a retry safe to repeat.
 	Post(ctx context.Context, room Room, content string, html bool, uuid string) (Line, error)
+	// Edit replaces the content of one of your own lines with html.
+	Edit(ctx context.Context, room Room, lineID int64, html string) (Line, error)
+	// Upload posts a file as a line of its own.
+	Upload(ctx context.Context, room Room, name, contentType string, data io.Reader) (Line, error)
 	// Download fetches an attachment (signed in), up to a size limit.
 	Download(ctx context.Context, url string) ([]byte, error)
+	// Avatar fetches a person's picture from its public address.
+	Avatar(ctx context.Context, url string) ([]byte, error)
+	// Save writes a whole attachment to w, however large.
+	Save(ctx context.Context, url string, w io.Writer) error
+	// MarkRead tells Basecamp the room has been read. It does nothing when
+	// the last Unreads call did not list the room.
+	MarkRead(ctx context.Context, room Room) error
 	// Unreads maps Room.Key() to an unread count.
 	Unreads(ctx context.Context) (map[string]int, error)
 }
@@ -101,7 +114,7 @@ type Client interface {
 // ErrReadOnly is returned when the write guard refuses a post.
 var ErrReadOnly = errors.New("read-only here: this room is not in write_allow")
 
-// Guard wraps a Client so that Post only reaches projects in allow.
+// Guard wraps a Client so that posts, edits and uploads only reach projects in allow.
 // An empty allow list means no restriction.
 func Guard(c Client, allow []int64) Client {
 	if len(allow) == 0 {
@@ -120,6 +133,20 @@ func (g guarded) Post(ctx context.Context, room Room, content string, html bool,
 		return Line{}, ErrReadOnly
 	}
 	return g.Client.Post(ctx, room, content, html, uuid)
+}
+
+func (g guarded) Edit(ctx context.Context, room Room, lineID int64, html string) (Line, error) {
+	if !CanWrite(room, g.allow) {
+		return Line{}, ErrReadOnly
+	}
+	return g.Client.Edit(ctx, room, lineID, html)
+}
+
+func (g guarded) Upload(ctx context.Context, room Room, name, contentType string, data io.Reader) (Line, error) {
+	if !CanWrite(room, g.allow) {
+		return Line{}, ErrReadOnly
+	}
+	return g.Client.Upload(ctx, room, name, contentType, data)
 }
 
 // CanWrite reports whether posting in room is permitted by allow.

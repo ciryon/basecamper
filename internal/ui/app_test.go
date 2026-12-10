@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +40,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		switch v := msg.(type) {
 		case tea.BatchMsg:
 			queue = append(queue, v...)
-		case sidebarMsg, linesMsg, postedMsg, imageMsg:
+		case sidebarMsg, linesMsg, postedMsg, imageMsg, readMsg, editedMsg, savedMsg:
 			_, next := m.Update(v)
 			queue = append(queue, next)
 		}
@@ -64,6 +66,10 @@ func press(t *testing.T, m *Model, keys ...string) {
 			msg = tea.KeyPressMsg{Code: tea.KeyRight}
 		case "tab":
 			msg = tea.KeyPressMsg{Code: tea.KeyTab}
+		case "ctrl+o":
+			msg = tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
+		case "backspace":
+			msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
 		case "ctrl+j":
 			msg = tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl}
 		default:
@@ -93,8 +99,8 @@ func fixture() (*bc.Fake, *Model) {
 		lines = append(lines, bc.Line{ID: int64(i), Author: pia, At: now.Add(time.Duration(i-100) * time.Hour), Content: fmt.Sprintf("<p>line number %d</p>", i), Rich: true})
 	}
 	test := bc.Room{Kind: bc.Campfire, ID: 10, BucketID: 100, Title: "Campfire", Project: "Test project", UpdatedAt: now}
-	other := bc.Room{Kind: bc.Campfire, ID: 20, BucketID: 200, Title: "Campfire", Project: "Other project", UpdatedAt: now.Add(-time.Hour)}
-	ping := bc.Room{Kind: bc.Ping, ID: 30, BucketID: 300, Title: "Pia", UpdatedAt: now.Add(-2 * time.Hour)}
+	other := bc.Room{Kind: bc.Campfire, ID: 20, BucketID: 200, Title: "Campfire", Project: "Other project", UpdatedAt: now.Add(-time.Second)}
+	ping := bc.Room{Kind: bc.Ping, ID: 30, BucketID: 300, Title: "Pia", UpdatedAt: now.Add(-2 * time.Second)}
 	f := &bc.Fake{
 		MeP:    me,
 		Fires:  []bc.Room{test, other},
@@ -330,5 +336,278 @@ func TestWindowTitleShowsUnread(t *testing.T) {
 	press(t, m, "tab", "enter") // unread rooms sort first: this opens it
 	if got := m.View().WindowTitle; got != "basecamper" {
 		t.Errorf("title = %q after reading", got)
+	}
+}
+
+func TestOpeningMarksReadOnBasecamp(t *testing.T) {
+	f, m := fixture()
+	other := f.Fires[1] // Other project
+	f.UnreadMap = map[string]int{other.Key(): 3}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	drive(t, m, m.refresh())
+	if got := m.View().WindowTitle; got != "🟡 basecamper (1)" {
+		t.Fatalf("title = %q, want one unread", got)
+	}
+	press(t, m, "tab", "enter") // unread sorts first
+	if m.chat == nil || m.chat.room.ID != other.ID {
+		t.Fatalf("expected Other project open, got %+v", m.chat)
+	}
+	if len(f.MarkedRead) != 1 || f.MarkedRead[0] != other.Key() {
+		t.Fatalf("MarkedRead = %v, want the opened room", f.MarkedRead)
+	}
+	// A restart asks Basecamp again: it must not come back as unread.
+	_, again := fixture()
+	again.client = m.client
+	again.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	drive(t, again, again.refresh())
+	if got := again.View().WindowTitle; got != "basecamper" {
+		t.Errorf("after restart title = %q, want nothing unread", got)
+	}
+
+	// New messages while the conversation is on screen are marked read too.
+	f.UnreadMap = map[string]int{other.Key(): 1}
+	drive(t, m, m.refresh())
+	if len(f.MarkedRead) != 2 {
+		t.Errorf("open conversation not re-marked: %v", f.MarkedRead)
+	}
+	// Rooms that were never opened stay unread on Basecamp.
+	f.UnreadMap = map[string]int{f.PingsL[0].Key(): 1}
+	drive(t, m, m.refresh())
+	if len(f.MarkedRead) != 2 {
+		t.Errorf("a room that is not open was marked read: %v", f.MarkedRead)
+	}
+}
+
+func TestQuietRoomsFoldAway(t *testing.T) {
+	f, m := fixture()
+	old := time.Now().Add(-48 * time.Hour)
+	f.PingsL = append(f.PingsL, bc.Room{Kind: bc.Ping, ID: 31, BucketID: 301, Title: "Old ping", UpdatedAt: old})
+	f.Fires = append(f.Fires, bc.Room{Kind: bc.Campfire, ID: 21, BucketID: 201, Title: "Campfire", Project: "Old fire", UpdatedAt: old})
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	drive(t, m, m.refresh())
+	s := screen(m)
+	if strings.Contains(s, "Old ping") || strings.Contains(s, "Old fire") {
+		t.Fatalf("rooms quiet today are listed:\n%s", s)
+	}
+	if n := strings.Count(s, "1 quiet today"); n != 2 {
+		t.Fatalf("want a fold row under Pings and Campfires, got %d:\n%s", n, s)
+	}
+	press(t, m, "down", "enter") // Pings: Pia, then the fold row
+	if s := screen(m); !strings.Contains(s, "Old ping") || !strings.Contains(s, "show fewer") {
+		t.Errorf("fold row did not expand Pings:\n%s", s)
+	}
+}
+
+// openTest opens the writable test campfire and adds a line of mine to it.
+func openTest(t *testing.T, f *bc.Fake, m *Model, mine string) {
+	t.Helper()
+	f.RoomLines[10] = append(f.RoomLines[10], bc.Line{ID: 500, Author: f.MeP, At: time.Now(), Content: mine, Rich: true})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	drive(t, m, cmd)
+	drive(t, m, m.Init())
+	for _, r := range m.campfires {
+		if r.ID == 10 {
+			drive(t, m, m.openRoom(r))
+		}
+	}
+	if m.chat == nil || m.focus != focusComposer {
+		t.Fatalf("test campfire not open")
+	}
+}
+
+func TestEditOwnMessage(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, `teh <a href="https://example.com/x">https://example.com/x</a> thing`)
+	typeText(t, m, "draft")
+	press(t, m, "up") // messages, newest selected: mine
+	if !strings.Contains(screen(m), "e edit") {
+		t.Fatalf("no edit hint on my own message:\n%s", screen(m))
+	}
+	press(t, m, "e")
+	if m.focus != focusComposer || m.chat.editing != 500 {
+		t.Fatalf("not editing: focus=%v editing=%d", m.focus, m.chat.editing)
+	}
+	if got := m.chat.ta.Value(); got != "teh https://example.com/x thing" {
+		t.Fatalf("composer has %q", got)
+	}
+	if !strings.Contains(screen(m), "editing your message") {
+		t.Fatalf("no editing label:\n%s", screen(m))
+	}
+	// esc cancels and brings the draft back
+	press(t, m, "esc")
+	if m.chat.editing != 0 || m.chat.ta.Value() != "draft" || len(f.Edited) != 0 {
+		t.Fatalf("cancel: editing=%d value=%q edited=%v", m.chat.editing, m.chat.ta.Value(), f.Edited)
+	}
+	press(t, m, "up", "e")
+	m.chat.ta.SetValue("the https://example.com/x thing & more")
+	press(t, m, "enter")
+	want := `500:<div>the <a href="https://example.com/x">https://example.com/x</a> thing &amp; more</div>`
+	if len(f.Edited) != 1 || f.Edited[0] != want {
+		t.Fatalf("edited = %q, want %q", f.Edited, want)
+	}
+	if m.chat.editing != 0 || m.chat.ta.Value() != "draft" {
+		t.Fatalf("after save: editing=%d value=%q", m.chat.editing, m.chat.ta.Value())
+	}
+	if !strings.Contains(screen(m), "thing & more") || len(f.Posted) != 0 {
+		t.Fatalf("edit not shown, or posted as new: %v\n%s", f.Posted, screen(m))
+	}
+}
+
+func TestCannotEditOthersMessage(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	press(t, m, "up", "up", "e") // the line above mine is Pia's
+	if m.chat.editing != 0 || m.focus != focusMessages {
+		t.Fatalf("editing someone else's message")
+	}
+	if strings.Contains(screen(m), "e edit") {
+		t.Fatalf("edit hint on someone else's message")
+	}
+}
+
+func TestEditFailureKeepsText(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	f.EditErr = errors.New("boom")
+	press(t, m, "up", "e")
+	m.chat.ta.SetValue("changed")
+	press(t, m, "enter")
+	if m.chat.editing != 500 || m.chat.ta.Value() != "changed" {
+		t.Fatalf("after failed save: editing=%d value=%q", m.chat.editing, m.chat.ta.Value())
+	}
+}
+
+func TestDropFileUploads(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "my notes.txt")
+	if err := os.WriteFile(path, []byte("hello file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The terminal pastes the dropped path, escaped.
+	_, cmd := m.Update(tea.PasteMsg{Content: strings.ReplaceAll(path, " ", `\ `)})
+	drive(t, m, cmd)
+	if len(m.chat.staged) != 1 || !strings.Contains(screen(m), "my notes.txt") {
+		t.Fatalf("not staged: %v\n%s", m.chat.staged, screen(m))
+	}
+	if len(f.Uploaded) != 0 {
+		t.Fatalf("uploaded before enter")
+	}
+	typeText(t, m, "see this")
+	press(t, m, "enter")
+	if len(f.Uploaded) != 1 || f.Uploaded[0] != "10:my notes.txt:text/plain:10" {
+		t.Fatalf("uploaded = %q", f.Uploaded)
+	}
+	if len(f.Posted) != 1 || f.Posted[0] != "10:see this" || len(m.chat.staged) != 0 {
+		t.Fatalf("posted=%q staged=%v", f.Posted, m.chat.staged)
+	}
+	// Pasted text that is not a file is just text.
+	_, cmd = m.Update(tea.PasteMsg{Content: "/no/such/file here"})
+	drive(t, m, cmd)
+	if len(m.chat.staged) != 0 || m.chat.ta.Value() != "/no/such/file here" {
+		t.Fatalf("plain paste: staged=%v value=%q", m.chat.staged, m.chat.ta.Value())
+	}
+}
+
+func TestEscRemovesStagedFile(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	path := filepath.Join(t.TempDir(), "a.txt")
+	os.WriteFile(path, []byte("x"), 0o644)
+	m.chat.stage(path)
+	press(t, m, "esc")
+	if len(m.chat.staged) != 0 || m.focus != focusComposer {
+		t.Fatalf("staged=%v focus=%v", m.chat.staged, m.focus)
+	}
+}
+
+func TestPickFileWithKeyboard(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sub", "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "zeta.txt"), []byte("z"), 0o644)
+	m.lastDir = dir
+	press(t, m, "ctrl+o")
+	if m.chat.picker == nil || !strings.Contains(screen(m), "attach a file") || !strings.Contains(screen(m), "sub/") {
+		t.Fatalf("picker not shown:\n%s", screen(m))
+	}
+	press(t, m, "enter") // into sub/
+	press(t, m, "enter") // pic.png
+	if m.chat.picker != nil || len(m.chat.staged) != 1 || filepath.Base(m.chat.staged[0]) != "pic.png" {
+		t.Fatalf("picker=%v staged=%v", m.chat.picker != nil, m.chat.staged)
+	}
+	press(t, m, "enter")
+	if len(f.Uploaded) != 1 || f.Uploaded[0] != "10:pic.png:image/png:8" {
+		t.Fatalf("uploaded = %q", f.Uploaded)
+	}
+	// esc closes the picker without attaching
+	press(t, m, "ctrl+o", "esc")
+	if m.chat.picker != nil || len(m.chat.staged) != 0 {
+		t.Fatalf("esc left picker=%v staged=%v", m.chat.picker != nil, m.chat.staged)
+	}
+}
+
+func TestDownloadAttachment(t *testing.T) {
+	f, m := fixture()
+	f.Files = map[string][]byte{"https://x/report.pdf": []byte("pdf bytes")}
+	f.RoomLines[10] = append(f.RoomLines[10], bc.Line{ID: 600, Author: bc.Person{ID: 2, Name: "Pia"}, At: time.Now(), Rich: true,
+		Attachments: []bc.Attachment{{Name: "report.pdf", ContentType: "application/pdf", Size: 9, URL: "https://x/report.pdf"}}})
+	openTest(t, f, m, "mine")
+	m.DownloadDir = t.TempDir()
+	press(t, m, "up", "up") // mine, then the file above it
+	if !strings.Contains(screen(m), "d download") {
+		t.Fatalf("no download hint:\n%s", screen(m))
+	}
+	press(t, m, "d", "d")
+	for _, name := range []string{"report.pdf", "report (2).pdf"} {
+		b, err := os.ReadFile(filepath.Join(m.DownloadDir, name))
+		if err != nil || string(b) != "pdf bytes" {
+			t.Fatalf("%s: %q %v", name, b, err)
+		}
+	}
+	if !strings.Contains(m.status, "Saved") {
+		t.Fatalf("status = %q", m.status)
+	}
+}
+
+func TestAvatarNextToName(t *testing.T) {
+	f, m := fixture()
+	m.Images, m.Avatars = true, true
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 260, 200))); err != nil {
+		t.Fatal(err)
+	}
+	f.Files = map[string][]byte{"https://x/pia.png": buf.Bytes()}
+	pia := bc.Person{ID: 2, Name: "Pia", Avatar: "https://x/pia.png"}
+	f.RoomLines[10] = append(f.RoomLines[10], bc.Line{ID: 500, Author: pia, At: time.Now(), Content: "with a face", Rich: true})
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	drive(t, m, m.refresh())
+	press(t, m, "tab", "enter")
+
+	// Half blocks cannot draw a face in two cells: no avatar, no gap.
+	m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolHalfBlocks, CellWidth: 10, CellHeight: 20})
+	if v := m.View(); len(v.Images) != 0 {
+		t.Fatalf("avatars drawn with half blocks: %d", len(v.Images))
+	}
+
+	m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+	v := m.View()
+	if len(v.Images) != 1 {
+		t.Fatalf("view has %d images, want 1 avatar", len(v.Images))
+	}
+	im := v.Images[0]
+	if im.Width != avatarCols || im.Height != 1 {
+		t.Errorf("avatar is %dx%d cells", im.Width, im.Height)
+	}
+	if b := im.Image.Bounds(); b.Dx() != avatarPx || b.Dy() != avatarPx {
+		t.Errorf("avatar picture is %v", b)
+	}
+	row := strings.Split(ansi.Strip(v.Content), "\n")[im.Y]
+	cells := []rune(row)
+	if at := strings.Index(string(cells[im.X:]), "Pia"); at != avatarCols+1 {
+		t.Errorf("name not right after the avatar: %q", string(cells[im.X:im.X+12]))
 	}
 }

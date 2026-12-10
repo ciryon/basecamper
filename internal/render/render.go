@@ -76,13 +76,14 @@ type inline struct {
 }
 
 type renderer struct {
-	st     Styles
-	width  int
-	blocks []string
-	cur    strings.Builder // the paragraph being built (styled)
-	curLen int             // visible characters written to cur
-	prefix []string        // list / quote prefixes for the current block
-	space  bool            // last thing written was whitespace
+	st      Styles
+	width   int
+	blocks  []string
+	cur     strings.Builder // the paragraph being built (styled)
+	curLen  int             // visible characters written to cur
+	prefix  []string        // list / quote prefixes for the current block
+	space   bool            // last thing written was whitespace
+	brEnded bool            // the last thing was a line break ending a line of text
 }
 
 func (r *renderer) style(in inline) lipgloss.Style {
@@ -109,6 +110,7 @@ func (r *renderer) write(text string, s lipgloss.Style) {
 	if text == "" {
 		return
 	}
+	r.brEnded = false
 	r.cur.WriteString(s.Render(text))
 	r.curLen += len(text)
 	r.space = strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\n")
@@ -242,9 +244,15 @@ func (r *renderer) node(n *html.Node, in inline) {
 	switch n.Data {
 	case "br":
 		if r.curLen == 0 {
+			// A second break in a row is an empty line; more are not shown.
+			if n := len(r.blocks); r.brEnded && n > 0 && r.blocks[n-1] != "" {
+				r.blocks = append(r.blocks, "")
+			}
 			return
 		}
 		r.flush()
+		r.brEnded = true
+		return
 	case "strong", "b":
 		in.bold = true
 		r.children(n, in)
@@ -411,3 +419,176 @@ func stripANSI(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
 // Strip removes styling; used by tests and for previews.
 func Strip(s string) string { return stripANSI(s) }
+
+// Source turns rich line content back into text to edit, as Markdown:
+// line breaks, emphasis, headings, lists, quotes, code, links, and "@Name"
+// for mentions.
+func Source(content string) string {
+	content = figureRE.ReplaceAllString(content, "<${1}span")
+	nodes, err := html.ParseFragment(strings.NewReader(content), &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
+	if err != nil {
+		return content
+	}
+	var b strings.Builder
+	brk := func() {
+		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	// para leaves an empty line before what comes next.
+	para := func() {
+		brk()
+		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n\n") {
+			b.WriteString("\n")
+		}
+	}
+	// wrapIn puts a Markdown mark around what kids writes, when it writes.
+	wrapIn := func(mark string, kids func()) {
+		at := b.Len()
+		kids()
+		inner := b.String()[at:]
+		if strings.TrimSpace(inner) == "" {
+			return
+		}
+		head := b.String()[:at]
+		lead := inner[:len(inner)-len(strings.TrimLeft(inner, " "))]
+		trail := inner[len(strings.TrimRight(inner, " ")):]
+		b.Reset()
+		b.WriteString(head + lead + mark + strings.TrimSpace(inner) + mark + trail)
+	}
+	var walk func(n *html.Node, pre bool)
+	walk = func(n *html.Node, pre bool) {
+		if n.Type == html.TextNode {
+			t := n.Data
+			if !pre {
+				t = strings.Join(strings.Fields(t), " ")
+				if t == "" {
+					if n.Data != "" && b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") && !strings.HasSuffix(b.String(), " ") {
+						b.WriteString(" ")
+					}
+					return
+				}
+				if n.Data[0] == ' ' || n.Data[0] == '\n' {
+					if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") && !strings.HasSuffix(s, " ") {
+						t = " " + t
+					}
+				}
+				if last := n.Data[len(n.Data)-1]; last == ' ' || last == '\n' {
+					t += " "
+				}
+			}
+			b.WriteString(t)
+			return
+		}
+		if n.Type != html.ElementNode {
+			return
+		}
+		kids := func() {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c, pre)
+			}
+		}
+		switch n.Data {
+		case "br":
+			b.WriteString("\n")
+		case "a":
+			href, text := attr(n, "href"), strings.TrimSpace(textOf(n))
+			switch {
+			case href == "" || text == href:
+				b.WriteString(text)
+			case text == "" || strings.HasSuffix(text, "…") || strings.Contains(href, text):
+				b.WriteString(href) // an address shortened for display
+			default:
+				b.WriteString("[" + text + "](" + href + ")")
+			}
+		case "bc-attachment":
+			name := strings.Join(strings.Fields(textOf(n)), " ")
+			if strings.Contains(attr(n, "content-type"), "mention") && name != "" {
+				b.WriteString("@" + name)
+			} else if name != "" {
+				b.WriteString(name)
+			}
+		case "pre":
+			para()
+			b.WriteString("```\n")
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c, true)
+			}
+			brk()
+			b.WriteString("```\n")
+			para()
+		case "strong", "b":
+			wrapIn("**", kids)
+		case "em", "i":
+			wrapIn("*", kids)
+		case "del", "s", "strike":
+			wrapIn("~~", kids)
+		case "code":
+			if pre {
+				kids()
+			} else {
+				wrapIn("`", kids)
+			}
+		case "li":
+			brk()
+			marker := "- "
+			if n.Parent != nil && n.Parent.Data == "ol" {
+				i := 1
+				for s := n.PrevSibling; s != nil; s = s.PrevSibling {
+					if s.Type == html.ElementNode && s.Data == "li" {
+						i++
+					}
+				}
+				marker = fmt.Sprintf("%d. ", i)
+			}
+			b.WriteString(marker)
+			kids()
+			brk()
+		case "h1", "h2", "h3", "h4":
+			para()
+			b.WriteString("# ")
+			kids()
+			para()
+		case "blockquote":
+			para()
+			at := b.Len()
+			kids()
+			quoted := strings.TrimSpace(b.String()[at:])
+			head := b.String()[:at]
+			b.Reset()
+			b.WriteString(head)
+			for _, ln := range strings.Split(quoted, "\n") {
+				b.WriteString("> " + ln + "\n")
+			}
+			para()
+		case "ul", "ol":
+			if n.Parent != nil && n.Parent.Data == "li" {
+				brk()
+				kids()
+				brk()
+				break
+			}
+			para()
+			kids()
+			para()
+		case "p", "div", "table", "tr", "section":
+			brk()
+			kids()
+			brk()
+		case "td", "th":
+			kids()
+			b.WriteString("  ")
+		case "script", "style", "head":
+		default:
+			kids()
+		}
+	}
+	for _, n := range nodes {
+		walk(n, false)
+	}
+	lines := strings.Split(b.String(), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}

@@ -28,6 +28,8 @@ type Config struct {
 	WriteAllow []int64 `toml:"write_allow"`
 	// NoImages turns off image thumbnails in chats.
 	NoImages bool `toml:"no_images"`
+	// NoAvatars turns off people's pictures next to their names.
+	NoAvatars bool `toml:"no_avatars"`
 	// ImageProtocol forces how pictures are drawn: kitty, sixel, iterm2 or
 	// halfblocks. Empty lets the terminal be detected.
 	ImageProtocol string `toml:"image_protocol"`
