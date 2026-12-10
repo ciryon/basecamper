@@ -159,9 +159,25 @@ func New() *Client {
 		9500: {say(priya, ago(4*day), "Back on Monday. Have a good weekend!")},
 	}
 
+	bid := int64(50_000)
+	boosts := map[int64][]bc.Boost{}
+	cheer := func(l bc.Line, content string, by ...bc.Person) {
+		for _, p := range by {
+			bid++
+			boosts[l.ID] = append(boosts[l.ID], bc.Boost{ID: bid, Content: content, By: p})
+		}
+	}
+	web := lines[1000]
+	cheer(web[4], "🎉", maya, tom, lena) // the traffic chart
+	cheer(web[4], "👏", priya)
+	cheer(web[6], "👍", jonas, me) // the build fix
+	cheer(web[10], "😂", tom, priya)
+	cheer(lines[2000][2], "👏", lena, maya)
+
 	return &Client{
 		people: people,
 		Fake: &bc.Fake{
+			BoostsBy: boosts,
 			MeP: me, ProjectsL: projects, Fires: fires, PingsL: pings, RoomLines: lines, Files: files,
 			UnreadMap: map[string]int{bc.Room{Kind: bc.Ping, ID: 9100}.Key(): 1, bc.Room{Kind: bc.Campfire, ID: 2000}.Key(): 2},
 		},

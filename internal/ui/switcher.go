@@ -162,6 +162,7 @@ func helpBox(th Theme, note string) string {
 		k("pgup / pgdn", "move a screenful"),
 		k("home / end", "oldest loaded / newest"),
 		k("o", "open the selected message in the browser"),
+		k("b", "react to the selected message (again takes it back)"),
 		k("e", "edit the selected message, when it is yours"),
 		k("d", "download its files to your Downloads folder"),
 		k("y", "copy its link"),

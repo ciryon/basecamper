@@ -211,6 +211,35 @@ func (s *SDK) Download(ctx context.Context, url string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(res.Body, maxDownload))
 }
 
+func boost(b basecamp.Boost) Boost {
+	return Boost{ID: b.ID, Content: Clean(b.Content), By: person(b.Booster)}
+}
+
+func (s *SDK) Boosts(ctx context.Context, lineID int64) ([]Boost, error) {
+	res, err := s.ac.Boosts().ListRecording(ctx, lineID, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Boost, 0, len(res.Boosts))
+	for _, b := range res.Boosts {
+		out = append(out, boost(b))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *SDK) Boost(ctx context.Context, _ Room, lineID int64, content string) (Boost, error) {
+	b, err := s.ac.Boosts().CreateRecording(ctx, lineID, content)
+	if err != nil {
+		return Boost{}, err
+	}
+	return boost(*b), nil
+}
+
+func (s *SDK) Unboost(ctx context.Context, _ Room, boostID int64) error {
+	return s.ac.Boosts().Delete(ctx, boostID)
+}
+
 // Avatar fetches a picture without signing in: avatars live on a public file
 // host, and the sign-in token is only ever sent to Basecamp's API.
 func (s *SDK) Avatar(ctx context.Context, url string) ([]byte, error) {

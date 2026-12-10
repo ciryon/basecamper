@@ -12,6 +12,8 @@ away.
   footer always shows the keys for where you are, and `?` lists them all.
 - **Real pictures.** Image thumbnails and people's avatars in kitty, Ghostty
   and other terminals that draw graphics, also inside tmux.
+- **React.** `b` on a message gives it a 👍, a 🎉 or a few words of your
+  own.
 - **Write Markdown, send formatting.** `**bold**`, lists, quotes and code
   arrive as proper rich text for everyone else.
 - **Files both ways.** Drag a file onto the terminal or pick it with
@@ -91,7 +93,7 @@ the keys for where you are, and `?` lists them all.
 | --- | --- |
 | Anywhere | `← →` move between sidebar, messages and composer · `ctrl+j` jump to anything · `/` search the open conversation · `?` or `F1` help · `q` quit |
 | Sidebar | `↑ ↓` move within a section · `tab` next section · `enter` open · `r` refresh · `●` marks unread |
-| Messages | `↑ ↓` select (past the top loads older ones) · `e` edit your own message · `d` download its files · `o` open in browser · `y` copy link |
+| Messages | `↑ ↓` select (past the top loads older ones) · `b` react · `e` edit your own message · `d` download its files · `o` open in browser · `y` copy link |
 | Composer | `enter` send · `alt+enter` new line · `@` then `tab` to mention · `ctrl+o` attach a file · `↑` browse messages |
 | Project page | arrows choose a tool · `enter` opens Campfire here, other tools in the browser |
 
@@ -111,7 +113,7 @@ the sidebar every 30.
 ## Not yet
 
 Real-time updates over Basecamp's event stream, pictures inside rich-text
-messages, boosts, replies, deleting lines, mouse support.
+messages, replies, deleting lines, mouse support.
 
 ## Development
 

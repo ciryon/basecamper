@@ -64,6 +64,13 @@ type Line struct {
 	QuoteText   string
 }
 
+// Boost is a reaction to a line: an emoji or a few words.
+type Boost struct {
+	ID      int64
+	Content string
+	By      Person
+}
+
 // Tool is an entry in a project's dock.
 type Tool struct {
 	ID     int64
@@ -100,6 +107,12 @@ type Client interface {
 	Upload(ctx context.Context, room Room, name, contentType string, data io.Reader) (Line, error)
 	// Download fetches an attachment (signed in), up to a size limit.
 	Download(ctx context.Context, url string) ([]byte, error)
+	// Boosts lists the reactions to a line, oldest first.
+	Boosts(ctx context.Context, lineID int64) ([]Boost, error)
+	// Boost reacts to a line with an emoji or a few words.
+	Boost(ctx context.Context, room Room, lineID int64, content string) (Boost, error)
+	// Unboost takes back one of your own reactions.
+	Unboost(ctx context.Context, room Room, boostID int64) error
 	// Avatar fetches a person's picture from its public address.
 	Avatar(ctx context.Context, url string) ([]byte, error)
 	// Save writes a whole attachment to w, however large.
@@ -147,6 +160,20 @@ func (g guarded) Upload(ctx context.Context, room Room, name, contentType string
 		return Line{}, ErrReadOnly
 	}
 	return g.Client.Upload(ctx, room, name, contentType, data)
+}
+
+func (g guarded) Boost(ctx context.Context, room Room, lineID int64, content string) (Boost, error) {
+	if !CanWrite(room, g.allow) {
+		return Boost{}, ErrReadOnly
+	}
+	return g.Client.Boost(ctx, room, lineID, content)
+}
+
+func (g guarded) Unboost(ctx context.Context, room Room, boostID int64) error {
+	if !CanWrite(room, g.allow) {
+		return ErrReadOnly
+	}
+	return g.Client.Unboost(ctx, room, boostID)
 }
 
 // CanWrite reports whether posting in room is permitted by allow.

@@ -40,7 +40,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		switch v := msg.(type) {
 		case tea.BatchMsg:
 			queue = append(queue, v...)
-		case sidebarMsg, linesMsg, postedMsg, imageMsg, readMsg, editedMsg, savedMsg:
+		case sidebarMsg, linesMsg, postedMsg, imageMsg, readMsg, editedMsg, savedMsg, boostsMsg, boostedMsg:
 			_, next := m.Update(v)
 			queue = append(queue, next)
 		}
@@ -640,5 +640,50 @@ func TestPickFileUnderHome(t *testing.T) {
 	press(t, m, "ctrl+o")
 	if got := m.chat.picker.in.Value(); got != "~/Pictures/" {
 		t.Fatalf("second time starts at %q", got)
+	}
+}
+
+func TestReactToMessage(t *testing.T) {
+	f, m := fixture()
+	pia := bc.Person{ID: 2, Name: "Pia"}
+	f.BoostsBy = map[int64][]bc.Boost{40: {{ID: 7, Content: "🎉", By: pia}, {ID: 8, Content: "🎉", By: bc.Person{ID: 3, Name: "Tom"}}}}
+	openTest(t, f, m, "mine")
+	if !strings.Contains(screen(m), "🎉 2") {
+		t.Fatalf("existing reactions not shown:\n%s", screen(m))
+	}
+	press(t, m, "up", "up") // mine, then Pia's line 40
+	if !strings.Contains(screen(m), "b react") {
+		t.Fatalf("no react hint:\n%s", screen(m))
+	}
+	press(t, m, "b")
+	if m.chat.react == nil || !strings.Contains(screen(m), "react to Pia") {
+		t.Fatalf("picker not shown:\n%s", screen(m))
+	}
+	press(t, m, "right", "enter") // second choice: 👏
+	if got := f.BoostsBy[40]; len(got) != 3 || got[2].Content != "👏" || got[2].By.ID != 1 {
+		t.Fatalf("boosts = %+v", got)
+	}
+	if m.chat.react != nil || !strings.Contains(screen(m), "👏") || m.focus != focusMessages {
+		t.Fatalf("after reacting:\n%s", screen(m))
+	}
+	// The same choice again takes it back.
+	press(t, m, "b", "right")
+	if !strings.Contains(screen(m), "takes it back") {
+		t.Fatalf("no take-back note:\n%s", screen(m))
+	}
+	press(t, m, "enter")
+	if got := f.BoostsBy[40]; len(got) != 2 {
+		t.Fatalf("not taken back: %+v", got)
+	}
+	// A typed reaction, and esc cancels.
+	press(t, m, "b")
+	typeText(t, m, "nice")
+	press(t, m, "enter")
+	if got := f.BoostsBy[40]; len(got) != 3 || got[2].Content != "nice" {
+		t.Fatalf("typed reaction: %+v", got)
+	}
+	press(t, m, "b", "esc")
+	if m.chat.react != nil || len(f.BoostsBy[40]) != 3 {
+		t.Fatalf("esc did not cancel")
 	}
 }

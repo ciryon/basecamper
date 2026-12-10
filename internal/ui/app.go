@@ -58,9 +58,10 @@ type Model struct {
 	thumbs       map[string]*thumb
 	cellW, cellH int // pixel size of a terminal cell, when known
 	imgs         []tea.Image
-	imgProto     string // how the terminal draws pictures, once known
-	imgGen       int    // bumped to send pictures to the terminal again
-	mainX        int    // column where the main panel starts
+	boosts       map[int64]*boostSet // reactions by line ID
+	imgProto     string              // how the terminal draws pictures, once known
+	imgGen       int                 // bumped to send pictures to the terminal again
+	mainX        int                 // column where the main panel starts
 
 	me        bc.Person
 	projects  []bc.Project
@@ -93,7 +94,7 @@ type Model struct {
 func New(client bc.Client, allow []int64, theme string) *Model {
 	return &Model{
 		client: client, allow: allow, th: ThemeByName(theme), theme: theme,
-		thumbs: map[string]*thumb{}, DownloadDir: downloadDir(),
+		thumbs: map[string]*thumb{}, boosts: map[int64]*boostSet{}, DownloadDir: downloadDir(),
 		unread: map[string]int{}, seen: map[string]time.Time{}, chats: map[string]*chatView{},
 		loading: true, lastInput: time.Now(), nextTemp: -1,
 	}
@@ -293,6 +294,7 @@ func (m *Model) openRoom(r bc.Room) tea.Cmd {
 	if !ok {
 		c = newChatView(r, m.th, bc.CanWrite(r, m.allow))
 		c.images = m.Images
+		c.boosts = m.boosts
 		m.chats[r.Key()] = c
 	}
 	if m.chat != nil && m.chat != c {
@@ -448,7 +450,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.seen[msg.key] = t
 			}
 		}
-		return m, m.loadImages(c)
+		c.meID = m.me.ID
+		return m, tea.Batch(m.loadImages(c), m.loadBoosts(c))
+
+	case boostsMsg:
+		set := m.boosts[msg.line]
+		if set == nil {
+			return m, nil
+		}
+		set.fetching = false
+		if msg.err == nil {
+			set.list, set.count, set.known = msg.list, msg.count, true
+			m.forgetBody(msg.line)
+		}
+		return m, nil
+
+	case boostedMsg:
+		if msg.err != nil {
+			m.setStatus("Reaction not saved: "+errText(msg.err), true)
+			return m, nil
+		}
+		var list []bc.Boost
+		if set := m.boosts[msg.line]; set != nil {
+			for _, b := range set.list {
+				if b.ID != msg.removed {
+					list = append(list, b)
+				}
+			}
+		}
+		if msg.removed == 0 {
+			list = append(list, msg.boost)
+		}
+		m.setBoosts(msg.line, list)
+		return m, nil
 
 	case imageMsg:
 		if t := m.thumbs[msg.url]; t != nil {
@@ -563,6 +597,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.switcher.filter()
 		return m, cmd
 	}
+	if m.chat != nil && m.chat.react != nil {
+		var cmd tea.Cmd
+		m.chat.react.in, cmd = m.chat.react.in.Update(msg)
+		return m, cmd
+	}
 	if m.chat != nil && m.chat.picker != nil {
 		var cmd tea.Cmd
 		p := m.chat.picker
@@ -625,6 +664,9 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.chat != nil && m.chat.picker != nil {
 		return m.keyPicker(msg, k)
+	}
+	if m.chat != nil && m.chat.react != nil {
+		return m.keyReact(msg, k)
 	}
 	if k == "ctrl+o" && m.chat != nil && m.chat.search == nil && m.focus != focusSidebar {
 		return m.openPicker()
@@ -829,6 +871,8 @@ func (m *Model) keyMessages(k string) tea.Cmd {
 		return m.setFocus(focusComposer)
 	case "e":
 		return m.startEdit()
+	case "b":
+		return m.startReact()
 	case "d":
 		l, ok := c.selectedLine()
 		if !ok {
@@ -986,8 +1030,13 @@ func (m *Model) footer() string {
 		hs = []hint{{"↑↓", "move"}, {"enter", "open"}, {"tab", "next section"}, {"ctrl+j", "jump"}, {"?", "help"}, {"q", "quit"}}
 	case m.chat != nil && m.chat.picker != nil:
 		hs = []hint{{"↑↓", "choose"}, {"tab", "complete"}, {"enter", "attach"}, {"esc", "cancel"}}
+	case m.chat != nil && m.chat.react != nil:
+		hs = []hint{{"←→", "choose"}, {"enter", "react"}, {"esc", "cancel"}}
 	case m.focus == focusMessages:
 		hs = []hint{{"↑↓", "select"}, {"/", "search"}}
+		if l, ok := m.chat.selectedLine(); ok && l.ID > 0 && m.chat.canWrite {
+			hs = append(hs, hint{"b", "react"})
+		}
 		if l, ok := m.chat.selectedLine(); ok && l.ID > 0 && l.Author.ID == m.me.ID && strings.TrimSpace(l.Content) != "" {
 			hs = append(hs, hint{"e", "edit"})
 		}

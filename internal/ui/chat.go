@@ -37,10 +37,13 @@ type chatView struct {
 	viewH      int
 	ta         textarea.Model
 	canWrite   bool
-	editing    int64       // ID of the line being edited in the composer; 0 = writing a new one
-	draft      string      // what was in the composer before the edit began
-	staged     []string    // files to send with the next enter
-	picker     *filePicker // non-nil while choosing a file to attach
+	editing    int64               // ID of the line being edited in the composer; 0 = writing a new one
+	draft      string              // what was in the composer before the edit began
+	staged     []string            // files to send with the next enter
+	picker     *filePicker         // non-nil while choosing a file to attach
+	react      *reactPicker        // non-nil while choosing a reaction
+	boosts     map[int64]*boostSet // reactions by line, shared with the model
+	meID       int64
 
 	cacheW int
 	cache  map[int64]string
@@ -196,7 +199,7 @@ func (c *chatView) body(l bc.Line, w int, th Theme) string {
 		}
 	}
 	if l.Boosts > 0 {
-		parts = append(parts, th.dim().Render(fmt.Sprintf("♥ %d", l.Boosts)))
+		parts = append(parts, c.boostRow(l, th))
 	}
 	if len(parts) == 0 {
 		parts = append(parts, th.dim().Italic(true).Render("(empty)"))
@@ -394,6 +397,18 @@ func (c *chatView) composer(m *Model, w int, focused bool) []string {
 	}
 	if c.picker != nil {
 		return c.picker.lines(th, w)
+	}
+	if c.react != nil {
+		return c.react.lines(th, w, func(content string) bool {
+			if set := c.boosts[c.react.line]; set != nil {
+				for _, b := range set.list {
+					if b.By.ID == c.meID && b.Content == content {
+						return true
+					}
+				}
+			}
+			return false
+		})
 	}
 	if c.editing != 0 {
 		label := " editing your message "

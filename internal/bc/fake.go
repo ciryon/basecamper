@@ -25,6 +25,7 @@ type Fake struct {
 	Edited     []string       // "lineID:html" for every edit
 	Uploaded   []string       // "roomID:name:contentType:size" for every upload
 	EditErr    error
+	BoostsBy   map[int64][]Boost // reactions, by line ID
 	nextID     int64
 }
 
@@ -84,7 +85,13 @@ func (f *Fake) Lines(_ context.Context, room Room, page int) ([]Line, bool, erro
 		return nil, false, nil
 	}
 	start := max(0, end-size)
-	return append([]Line(nil), all[start:end]...), start > 0, nil
+	out := append([]Line(nil), all[start:end]...)
+	for i := range out {
+		if n := len(f.BoostsBy[out[i].ID]); n > 0 {
+			out[i].Boosts = n
+		}
+	}
+	return out, start > 0, nil
 }
 
 func (f *Fake) Post(_ context.Context, room Room, text string, _ bool, _ string) (Line, error) {
@@ -144,6 +151,41 @@ func (f *Fake) Upload(_ context.Context, room Room, name, contentType string, da
 	f.RoomLines[room.ID] = append(f.RoomLines[room.ID], l)
 	f.Uploaded = append(f.Uploaded, itoa(room.ID)+":"+name+":"+contentType+":"+itoa(int64(len(b))))
 	return l, nil
+}
+
+func (f *Fake) Boosts(_ context.Context, lineID int64) ([]Boost, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Boost(nil), f.BoostsBy[lineID]...), nil
+}
+
+func (f *Fake) Boost(_ context.Context, _ Room, lineID int64, content string) (Boost, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.PostErr != nil {
+		return Boost{}, f.PostErr
+	}
+	f.nextID++
+	b := Boost{ID: 2_000_000 + f.nextID, Content: content, By: f.MeP}
+	if f.BoostsBy == nil {
+		f.BoostsBy = map[int64][]Boost{}
+	}
+	f.BoostsBy[lineID] = append(f.BoostsBy[lineID], b)
+	return b, nil
+}
+
+func (f *Fake) Unboost(_ context.Context, _ Room, boostID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, bs := range f.BoostsBy {
+		for i, b := range bs {
+			if b.ID == boostID {
+				f.BoostsBy[id] = append(bs[:i:i], bs[i+1:]...)
+				return nil
+			}
+		}
+	}
+	return errors.New("no such boost")
 }
 
 // Add appends a line to a room, as if someone else had written it.
