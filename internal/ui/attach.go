@@ -91,7 +91,7 @@ func droppedFiles(s string) []string {
 func expandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[1:])
+			return strings.TrimSuffix(home, "/") + p[1:] // keeps a trailing slash, which means "inside"
 		}
 	}
 	return p

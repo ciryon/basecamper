@@ -11,11 +11,22 @@ import (
 	"github.com/ciryon/basecamper/internal/auth"
 	"github.com/ciryon/basecamper/internal/bc"
 	"github.com/ciryon/basecamper/internal/config"
+	"github.com/ciryon/basecamper/internal/demo"
 )
 
 func main() {
 	check := flag.Bool("check", false, "verify auth and print account counts, then exit")
+	demoMode := flag.Bool("demo", false, "try basecamper with a made-up account; nothing reaches Basecamp")
 	flag.Parse()
+
+	if *demoMode {
+		cfg, _ := config.Load() // theme and picture settings still apply
+		cfg.WriteAllow = nil
+		if err := run(demo.New(), cfg); err != nil {
+			fatal("%v", err)
+		}
+		return
+	}
 
 	cfg, err := config.Load()
 	if err != nil {

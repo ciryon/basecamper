@@ -611,3 +611,34 @@ func TestAvatarNextToName(t *testing.T) {
 		t.Errorf("name not right after the avatar: %q", string(cells[im.X:im.X+12]))
 	}
 }
+
+func TestPickFileUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.MkdirAll(filepath.Join(home, "Downloads"), 0o755)
+	os.MkdirAll(filepath.Join(home, "Pictures"), 0o755)
+	os.WriteFile(filepath.Join(home, "Pictures", "wall.png"), []byte("x"), 0o644)
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	press(t, m, "ctrl+o") // starts in the home folder
+	p := m.chat.picker
+	if p == nil || p.in.Value() != "~/" || len(p.matches) != 2 || !strings.HasSuffix(p.matches[1], "/Pictures/") {
+		t.Fatalf("home listing wrong: %q %v", p.in.Value(), p.matches)
+	}
+	press(t, m, "down")
+	m.Update(struct{ blink int }{1}) // any other message, such as a cursor blink
+	press(t, m, "enter")
+	if p.in.Value() != "~/Pictures/" || len(p.matches) != 1 {
+		t.Fatalf("inside Pictures: %q %v", p.in.Value(), p.matches)
+	}
+	press(t, m, "enter")
+	if len(m.chat.staged) != 1 || m.chat.staged[0] != filepath.Join(home, "Pictures", "wall.png") {
+		t.Fatalf("staged = %v", m.chat.staged)
+	}
+	// The next time starts where the last file came from.
+	m.chat.staged = nil
+	press(t, m, "ctrl+o")
+	if got := m.chat.picker.in.Value(); got != "~/Pictures/" {
+		t.Fatalf("second time starts at %q", got)
+	}
+}

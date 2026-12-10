@@ -1,15 +1,47 @@
 # basecamper
 
-A chat-first terminal UI for Basecamp: Campfires and Pings, with projects and
-their tools one keypress away. Built on the official Basecamp Go SDK; the
-`basecamp` CLI is only used to sign in.
+**Basecamp chat, at home in your terminal.** Campfires and Pings in a fast,
+keyboard-driven interface, with your projects and their tools one keypress
+away.
+
+![basecamper in a terminal: a campfire with avatars, a chart, a table and a mention](docs/screenshot.png)
+
+- **Chat without leaving the terminal.** Read, write, edit your own
+  messages, mention people with `@` and tab.
+- **Nothing to memorise.** Arrow keys, enter and esc go everywhere. The
+  footer always shows the keys for where you are, and `?` lists them all.
+- **Real pictures.** Image thumbnails and people's avatars in kitty, Ghostty
+  and other terminals that draw graphics, also inside tmux.
+- **Write Markdown, send formatting.** `**bold**`, lists, quotes and code
+  arrive as proper rich text for everyone else.
+- **Files both ways.** Drag a file onto the terminal or pick it with
+  `ctrl+o`; press `d` to save one someone sent.
+- **Only what is happening today.** Quiet pings and campfires fold away,
+  unread ones get a dot, and the window title shows 🟡 when something waits.
+- **Jump anywhere.** `ctrl+j` finds any ping, campfire or project as you
+  type; `/` searches the conversation you are in.
+- **Looks like your terminal.** Follows your terminal's colours, or
+  Omarchy's current theme, or one of three built in.
+
+![A short tour: opening a ping, posting Markdown, editing it, attaching a picture](docs/demo.gif)
+
+## Try it in ten seconds
+
+    go install github.com/ciryon/basecamper/cmd/basecamper@latest
+    basecamper --demo
+
+`--demo` opens a made-up account with people, campfires, pings and pictures.
+It needs no Basecamp login and nothing leaves your machine; someone even
+answers when you write.
 
 ## Install
 
     go install github.com/ciryon/basecamper/cmd/basecamper@latest
 
-or, from a checkout, `go install ./cmd/basecamper`. Needs Go 1.26+ and a signed-in [Basecamp CLI](https://github.com/basecamp/basecamp-cli)
-somewhere you can run it.
+or, from a checkout, `go install ./cmd/basecamper`. Needs Go 1.26+ and, for
+your real account, a signed-in
+[Basecamp CLI](https://github.com/basecamp/basecamp-cli): basecamper is built
+on the official Basecamp Go SDK and uses the CLI only to sign in.
 
 ## Configure
 
@@ -87,6 +119,9 @@ messages, boosts, replies, deleting lines, mouse support.
 
 `internal/bc` is the only package that talks to Basecamp; `bc.Fake` stands in
 for it in the UI tests.
+
+The screenshot and the tour above are recorded from `--demo`:
+`docs/record/record.sh` (needs Docker).
 
 ## License
 

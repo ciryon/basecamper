@@ -565,8 +565,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.chat != nil && m.chat.picker != nil {
 		var cmd tea.Cmd
-		m.chat.picker.in, cmd = m.chat.picker.in.Update(msg)
-		m.chat.picker.filter()
+		p := m.chat.picker
+		before := p.in.Value()
+		p.in, cmd = p.in.Update(msg)
+		if p.in.Value() != before { // a paste; a cursor blink must not reset the choice
+			p.filter()
+		}
 		return m, cmd
 	}
 	if m.chat != nil && m.chat.search != nil {
@@ -954,6 +958,10 @@ func (m *Model) keyProject(k string) tea.Cmd {
 					return m.openRoom(r)
 				}
 			}
+		}
+		if t.AppURL == "" {
+			m.setStatus(t.Title+" has no link to open", true)
+			return nil
 		}
 		m.setStatus(t.Title+": opening in browser (link copied)", false)
 		return openURL(t.AppURL)

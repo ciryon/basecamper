@@ -131,14 +131,33 @@ func (f *Fake) Upload(_ context.Context, room Room, name, contentType string, da
 		return Line{}, f.PostErr
 	}
 	f.nextID++
+	url := "fake://upload/" + itoa(f.nextID) + "/" + name
+	if f.Files == nil {
+		f.Files = map[string][]byte{}
+	}
+	f.Files[url] = b // so the file can be shown and downloaded again
 	l := Line{ID: 1_000_000 + f.nextID, Author: f.MeP, At: time.Now(), Rich: true,
-		Attachments: []Attachment{{Name: name, ContentType: contentType, Size: int64(len(b))}}}
+		Attachments: []Attachment{{Name: name, ContentType: contentType, Size: int64(len(b)), URL: url}}}
 	if f.RoomLines == nil {
 		f.RoomLines = map[int64][]Line{}
 	}
 	f.RoomLines[room.ID] = append(f.RoomLines[room.ID], l)
 	f.Uploaded = append(f.Uploaded, itoa(room.ID)+":"+name+":"+contentType+":"+itoa(int64(len(b))))
 	return l, nil
+}
+
+// Add appends a line to a room, as if someone else had written it.
+func (f *Fake) Add(roomID int64, l Line) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if l.ID == 0 {
+		f.nextID++
+		l.ID = 1_000_000 + f.nextID
+	}
+	if f.RoomLines == nil {
+		f.RoomLines = map[int64][]Line{}
+	}
+	f.RoomLines[roomID] = append(f.RoomLines[roomID], l)
 }
 
 func itoa(n int64) string {
