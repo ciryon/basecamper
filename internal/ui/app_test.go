@@ -687,3 +687,28 @@ func TestReactToMessage(t *testing.T) {
 		t.Fatalf("esc did not cancel")
 	}
 }
+
+func TestReadElsewhereClearsUnread(t *testing.T) {
+	f, m := start(t)
+	other := f.Fires[1]
+	// A new message arrives while basecamper is open.
+	f.Fires[1].UpdatedAt = time.Now().Add(time.Minute)
+	f.UnreadMap = map[string]int{other.Key(): 1}
+	drive(t, m, m.refresh())
+	if got := m.View().WindowTitle; got != "🟡 basecamper (1)" {
+		t.Fatalf("title = %q, want one unread", got)
+	}
+	// It is read on the phone: Basecamp stops listing it.
+	f.UnreadMap = map[string]int{}
+	drive(t, m, m.refresh())
+	if got := m.View().WindowTitle; got != "basecamper" {
+		t.Fatalf("title = %q after reading elsewhere", got)
+	}
+	// The next message lights it up again.
+	f.Fires[1].UpdatedAt = time.Now().Add(2 * time.Minute)
+	f.UnreadMap = map[string]int{other.Key(): 1}
+	drive(t, m, m.refresh())
+	if got := m.View().WindowTitle; got != "🟡 basecamper (1)" {
+		t.Fatalf("title = %q, want unread again", got)
+	}
+}

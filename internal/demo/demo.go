@@ -178,7 +178,7 @@ func New() *Client {
 		people: people,
 		Fake: &bc.Fake{
 			BoostsBy: boosts,
-			MeP: me, ProjectsL: projects, Fires: fires, PingsL: pings, RoomLines: lines, Files: files,
+			MeP:      me, ProjectsL: projects, Fires: fires, PingsL: pings, RoomLines: lines, Files: files,
 			UnreadMap: map[string]int{bc.Room{Kind: bc.Ping, ID: 9100}.Key(): 1, bc.Room{Kind: bc.Campfire, ID: 2000}.Key(): 2},
 		},
 	}

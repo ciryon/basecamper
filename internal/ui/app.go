@@ -246,7 +246,12 @@ func (m *Model) isUnread(r bc.Room) bool {
 	if s, ok := m.seen[r.Key()]; ok {
 		return r.UpdatedAt.After(s)
 	}
-	return m.unread[r.Key()] > 0 || (r.Kind == bc.Ping && m.unread[fmt.Sprintf("circle/%d", r.BucketID)] > 0)
+	return listed(m.unread, r)
+}
+
+// listed reports whether Basecamp's own unread list names the room.
+func listed(unread map[string]int, r bc.Room) bool {
+	return unread[r.Key()] > 0 || (r.Kind == bc.Ping && unread[fmt.Sprintf("circle/%d", r.BucketID)] > 0)
 }
 
 // unreadCount is the number of pings and campfires with unread messages.
@@ -394,6 +399,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pings = msg.pings
 		}
 		if msg.unread != nil {
+			// A room Basecamp listed as unread and no longer does was read
+			// somewhere else, on the phone say.
+			for _, rs := range [][]bc.Room{m.campfires, m.pings} {
+				for _, r := range rs {
+					if listed(m.unread, r) && !listed(msg.unread, r) && r.UpdatedAt.After(m.seen[r.Key()]) {
+						m.seen[r.Key()] = r.UpdatedAt
+					}
+				}
+			}
 			m.unread = msg.unread
 		}
 		if !m.baselined && msg.err == nil {
