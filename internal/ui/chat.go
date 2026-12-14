@@ -32,6 +32,8 @@ type chatView struct {
 	search     *textinput.Model // non-nil while the search bar is open
 	matches    []int            // indices of lines matching the query
 	searchFrom int              // selection to return to on cancel
+	query      string           // the search in force: n and N step through it
+	seeking    int              // older pages still to fetch looking for a match
 	th         Theme
 	viewW      int // size of the transcript area at the last render
 	viewH      int
@@ -365,7 +367,11 @@ func (c *chatView) messages(m *Model, w, h int, focused bool) []string {
 		for _, ref := range c.imgs[l.ID] {
 			pending = append(pending, placed{url: ref.url, x: 2, y: len(rows) + ref.row})
 		}
+		hit := c.query != "" && l.ID > 0 && c.isMatch(i)
 		for _, ln := range strings.Split(body, "\n") {
+			if hit {
+				ln = highlight(ln, c.query, th)
+			}
 			rows = append(rows, gutter+ln)
 		}
 		if selected {
@@ -428,20 +434,14 @@ func (c *chatView) composer(m *Model, w int, focused bool) []string {
 		rule = th.accent().Render(strings.Repeat("─", w))
 	}
 	if c.search != nil {
-		count := th.dim().Render("type to search loaded messages")
-		if q := strings.TrimSpace(c.search.Value()); q != "" {
+		count := th.dim().Render("type to search, enter to keep")
+		if c.query != "" {
 			count = th.fg(th.Error).Render("no matches")
-			if n := len(c.matches); n > 0 {
-				at := 0
-				for i, li := range c.matches {
-					if li == c.sel {
-						at = i + 1
-					}
-				}
+			if at, n := c.matchAt(); n > 0 {
 				count = th.fg(th.Accent2).Render(fmt.Sprintf("%d of %d", at, n))
 			}
 			if c.more {
-				count += th.dim().Render(" · older messages not loaded")
+				count += th.dim().Render(" · n looks further back")
 			}
 		}
 		c.search.SetWidth(max(10, w-6-ansi.StringWidth(count)))
@@ -513,58 +513,4 @@ func (c *chatView) composer(m *Model, w int, focused bool) []string {
 		}
 	}
 	return out
-}
-
-func newSearchInput(th Theme) *textinput.Model {
-	in := textinput.New()
-	in.Prompt = "/ "
-	in.Placeholder = "search this conversation"
-	st := in.Styles()
-	st.Focused.Prompt = th.accent().Bold(true)
-	st.Focused.Text = th.text()
-	st.Focused.Placeholder = th.dim()
-	in.SetStyles(st)
-	return &in
-}
-
-func (c *chatView) isMatch(i int) bool {
-	for _, m := range c.matches {
-		if m == i {
-			return true
-		}
-	}
-	return false
-}
-
-// runSearch finds the lines containing the query and selects the newest.
-func (c *chatView) runSearch() {
-	c.matches = nil
-	q := strings.ToLower(strings.TrimSpace(c.search.Value()))
-	if q == "" {
-		return
-	}
-	for i, l := range c.lines {
-		text := strings.ToLower(l.Author.Name + "\n" + render.Strip(c.body(l, max(20, c.viewW-3), c.th)))
-		if strings.Contains(text, q) {
-			c.matches = append(c.matches, i)
-		}
-	}
-	if n := len(c.matches); n > 0 {
-		c.sel, c.inner = c.matches[n-1], 0
-	}
-}
-
-// stepMatch moves the selection to the previous (-1) or next (1) match.
-func (c *chatView) stepMatch(dir int) {
-	if len(c.matches) == 0 {
-		return
-	}
-	at := -1
-	for i, li := range c.matches {
-		if li == c.sel {
-			at = i
-		}
-	}
-	at = max(0, min(len(c.matches)-1, at+dir))
-	c.sel, c.inner = c.matches[at], 0
 }

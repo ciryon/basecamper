@@ -816,3 +816,62 @@ func TestDeletedLinesDisappear(t *testing.T) {
 		t.Fatalf("lines = %d, was %d: lost more than the two deleted", got, before)
 	}
 }
+
+func TestSearchStepsLikeVim(t *testing.T) {
+	_, m := start(t)
+	press(t, m, "tab", "enter", "up", "/")
+	typeText(t, m, "number 3")
+	press(t, m, "enter")
+	sel := func() int64 { l, _ := m.chat.selectedLine(); return l.ID }
+	if m.chat.search != nil || m.chat.query != "number 3" || sel() != 39 {
+		t.Fatalf("after enter: bar %v, query %q, line %d", m.chat.search != nil, m.chat.query, sel())
+	}
+	if s := screen(m); !strings.Contains(s, "1 of 10") && !strings.Contains(s, "10 of 10") {
+		t.Fatalf("no match count:\n%s", s)
+	}
+	press(t, m, "n", "n")
+	if sel() != 37 {
+		t.Fatalf("after n n: line %d, want 37", sel())
+	}
+	press(t, m, "N")
+	if sel() != 38 {
+		t.Fatalf("after N: line %d, want 38", sel())
+	}
+	// Moving about by hand, n carries on from where you are.
+	press(t, m, "up", "up", "up", "up", "up") // line 33
+	press(t, m, "n")
+	if sel() != 32 {
+		t.Fatalf("n from 33: line %d, want 32", sel())
+	}
+	press(t, m, "n", "n") // 31, 30: the oldest match loaded
+	if sel() != 30 {
+		t.Fatalf("line %d, want 30", sel())
+	}
+	press(t, m, "n") // fetches older pages until line 3 turns up
+	if sel() != 3 {
+		t.Fatalf("n past the loaded messages: line %d, want 3", sel())
+	}
+	press(t, m, "n") // nothing older anywhere: round to the newest
+	if sel() != 39 {
+		t.Fatalf("wrap: line %d, want 39", sel())
+	}
+	press(t, m, "esc")
+	if m.chat.query != "" || m.focus != focusMessages || sel() != 39 {
+		t.Fatalf("esc should only end the search")
+	}
+	press(t, m, "n") // no search: nothing happens
+	if sel() != 39 {
+		t.Fatalf("n without a search moved to %d", sel())
+	}
+}
+
+func TestHighlight(t *testing.T) {
+	th := themes["dusk"]
+	got := highlight(th.dim().Render("Say Hello, hello"), "hello", th)
+	if ansi.Strip(got) != "Say Hello, hello" {
+		t.Fatalf("text changed: %q", ansi.Strip(got))
+	}
+	if strings.Count(got, "\x1b[") < 4 {
+		t.Fatalf("matches not styled: %q", got)
+	}
+}

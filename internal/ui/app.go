@@ -455,6 +455,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		c.err = ""
+		selID := int64(0)
+		if l, ok := c.selectedLine(); ok {
+			selID = l.ID
+		}
 		c.prune(msg.lines, msg.page, msg.more, msg.asked)
 		c.merge(msg.lines)
 		if !c.loaded || msg.page > c.page {
@@ -462,13 +466,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			c.page = max(c.page, msg.page, 1)
 		}
 		c.loaded = true
+		var seek tea.Cmd
+		if c.query != "" {
+			c.rematch()
+			if c.seeking > 0 && msg.page > 1 {
+				seek = m.sought(c, selID)
+			}
+		}
 		if n := len(c.lines); n > 0 && m.chat == c {
 			if t := c.lines[n-1].At; t.After(m.seen[msg.key]) {
 				m.seen[msg.key] = t
 			}
 		}
 		c.meID = m.me.ID
-		return m, tea.Batch(m.loadImages(c), m.loadBoosts(c))
+		return m, tea.Batch(m.loadImages(c), m.loadBoosts(c), seek)
 
 	case boostsMsg:
 		set := m.boosts[msg.line]
@@ -794,37 +805,6 @@ func (m *Model) keySwitcher(msg tea.KeyPressMsg, k string) tea.Cmd {
 	return nil
 }
 
-// startSearch opens the search bar for the open conversation.
-func (m *Model) startSearch() tea.Cmd {
-	c := m.chat
-	cmd := m.setFocus(focusMessages)
-	c.search = newSearchInput(m.th)
-	c.searchFrom = c.sel
-	c.matches = nil
-	return tea.Batch(cmd, c.search.Focus())
-}
-
-func (m *Model) keySearch(msg tea.KeyPressMsg, k string) tea.Cmd {
-	c := m.chat
-	switch k {
-	case "esc":
-		c.search, c.matches = nil, nil
-		c.sel, c.inner = min(c.searchFrom, len(c.lines)-1), 0
-	case "enter":
-		c.search, c.matches = nil, nil // stay on the match, back to browsing
-	case "up":
-		c.stepMatch(-1)
-	case "down":
-		c.stepMatch(1)
-	default:
-		var cmd tea.Cmd
-		*c.search, cmd = c.search.Update(msg)
-		c.runSearch()
-		return cmd
-	}
-	return nil
-}
-
 func (m *Model) keySidebar(k string) tea.Cmd {
 	if cmd, ok := m.common(k); ok {
 		return cmd
@@ -919,7 +899,17 @@ func (m *Model) keyMessages(k string) tea.Cmd {
 	case "end":
 		c.sel = n - 1
 		c.inner = c.overflow(c.sel)
-	case "left", "h", "esc":
+	case "n":
+		return m.searchNext(-1)
+	case "N":
+		return m.searchNext(1)
+	case "esc":
+		if c.query != "" {
+			c.endSearch() // first esc only clears the search
+			return nil
+		}
+		return m.setFocus(focusSidebar)
+	case "left", "h":
 		return m.setFocus(focusSidebar)
 	case "right", "enter", "i", "l":
 		return m.setFocus(focusComposer)
@@ -1080,7 +1070,7 @@ func (m *Model) footer() string {
 	case m.switcher != nil:
 		hs = []hint{{"↑↓", "choose"}, {"enter", "open"}, {"esc", "close"}}
 	case m.chat != nil && m.chat.search != nil:
-		hs = []hint{{"↑↓", "previous / next match"}, {"enter", "stay here"}, {"esc", "cancel"}}
+		hs = []hint{{"↑↓", "older / newer match"}, {"enter", "keep, then n / N"}, {"esc", "cancel"}}
 	case m.focus == focusSidebar:
 		hs = []hint{{"↑↓", "move"}, {"enter", "open"}, {"tab", "next section"}, {"ctrl+j", "jump"}, {"?", "help"}, {"q", "quit"}}
 	case m.chat != nil && m.chat.picker != nil:
@@ -1089,6 +1079,9 @@ func (m *Model) footer() string {
 		hs = []hint{{"←→", "choose"}, {"enter", "react"}, {"esc", "cancel"}}
 	case m.focus == focusMessages:
 		hs = []hint{{"↑↓", "select"}, {"/", "search"}}
+		if m.chat.query != "" {
+			hs = []hint{{"n", "older match"}, {"N", "newer match"}, {"esc", "end search"}, {"↑↓", "select"}}
+		}
 		if l, ok := m.chat.selectedLine(); ok && l.ID > 0 && m.chat.canWrite {
 			hs = append(hs, hint{"b", "react"})
 		}

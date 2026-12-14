@@ -21,7 +21,8 @@ away.
 - **Only what is happening today.** Quiet pings and campfires fold away,
   unread ones get a dot, and the window title shows 🟡 when something waits.
 - **Jump anywhere.** `ctrl+j` finds any ping, campfire or project as you
-  type; `/` searches the conversation you are in.
+  type; `/` searches the conversation you are in, with `n` and `N` to step
+  through the matches as in vim.
 - **Looks like your terminal.** Follows your terminal's colours, or
   Omarchy's current theme, or one of three built in.
 
@@ -91,7 +92,7 @@ the keys for where you are, and `?` lists them all.
 
 | Where | Keys |
 | --- | --- |
-| Anywhere | `← →` move between sidebar, messages and composer · `ctrl+j` jump to anything · `/` search the open conversation · `?` or `F1` help · `q` quit |
+| Anywhere | `← →` move between sidebar, messages and composer · `ctrl+j` jump to anything · `/` search the open conversation, then `n` / `N` for the older / newer match · `?` or `F1` help · `q` quit |
 | Sidebar | `↑ ↓` move within a section · `tab` next section · `enter` open · `r` refresh · `●` marks unread |
 | Messages | `↑ ↓` select (past the top loads older ones) · `b` react · `e` edit your own message · `d` download its files · `o` open in browser · `y` copy link |
 | Composer | `enter` send · `alt+enter` new line · `@` then `tab` to mention · `ctrl+o` attach a file · `↑` browse messages |
