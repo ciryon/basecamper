@@ -122,6 +122,61 @@ func (c *chatView) merge(lines []bc.Line) (added int) {
 	return added
 }
 
+// prune drops lines that a fetched page should have held and does not:
+// someone deleted them. A page speaks for the stretch of time it covers;
+// the first page also for everything after it, and a last page for
+// everything before. Lines newer than the fetch itself are left alone.
+func (c *chatView) prune(page []bc.Line, n int, more bool, asked time.Time) {
+	if asked.IsZero() || len(c.lines) == 0 {
+		return
+	}
+	got := make(map[int64]bool, len(page))
+	var oldest, newest time.Time
+	for i, l := range page {
+		got[l.ID] = true
+		if i == 0 || l.At.Before(oldest) {
+			oldest = l.At
+		}
+		if i == 0 || l.At.After(newest) {
+			newest = l.At
+		}
+	}
+	if len(page) == 0 && n > 1 {
+		return // past the end: says nothing
+	}
+	cutoff := asked.Add(-10 * time.Second) // clocks differ a little
+	selID := int64(0)
+	if l, ok := c.selectedLine(); ok {
+		selID = l.ID
+	}
+	kept := c.lines[:0]
+	for _, l := range c.lines {
+		covered := l.ID > 0 && !got[l.ID] && l.At.Before(cutoff) &&
+			(n <= 1 || l.At.Before(newest)) &&
+			(!more || len(page) == 0 || l.At.After(oldest))
+		if covered {
+			delete(c.cache, l.ID)
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if len(kept) == len(c.lines) {
+		return
+	}
+	c.lines = kept
+	if selID != 0 {
+		c.sel = -1
+		for i, l := range c.lines {
+			if l.ID == selID {
+				c.sel = i
+			}
+		}
+		if c.sel < 0 && len(c.lines) > 0 {
+			c.inner = 0
+		}
+	}
+}
+
 func (c *chatView) remove(id int64) {
 	for i, l := range c.lines {
 		if l.ID == id {

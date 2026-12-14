@@ -172,6 +172,7 @@ func helpBox(th Theme, note string) string {
 		k("alt+enter", "new line"),
 		k("@ then tab", "mention someone"),
 		k("ctrl+o", "attach a file (or drag one onto the terminal)"),
+		k("ctrl+v", "attach the picture or file on the clipboard"),
 		k("↑", "from the first line: browse messages"),
 		"",
 		h("Project page"),

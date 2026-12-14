@@ -97,8 +97,9 @@ the keys for where you are, and `?` lists them all.
 | Composer | `enter` send · `alt+enter` new line · `@` then `tab` to mention · `ctrl+o` attach a file · `↑` browse messages |
 | Project page | arrows choose a tool · `enter` opens Campfire here, other tools in the browser |
 
-To attach a file, drag it onto the terminal or press `ctrl+o` and pick it;
-it waits above the composer until you press `enter` (`esc` removes it).
+To attach a file, drag it onto the terminal or press `ctrl+o` and pick it.
+A picture or file on the clipboard attaches with `ctrl+v` or your terminal's
+own paste. It waits above the composer until you press `enter` (`esc` removes it).
 Downloads go to your Downloads folder.
 
 Write Markdown for formatting: `*italic*`, `**bold**`, `~~struck~~`,

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -40,7 +41,7 @@ func drive(t *testing.T, m *Model, cmd tea.Cmd) {
 		switch v := msg.(type) {
 		case tea.BatchMsg:
 			queue = append(queue, v...)
-		case sidebarMsg, linesMsg, postedMsg, imageMsg, readMsg, editedMsg, savedMsg, boostsMsg, boostedMsg:
+		case sidebarMsg, linesMsg, postedMsg, imageMsg, readMsg, editedMsg, savedMsg, boostsMsg, boostedMsg, clipMsg:
 			_, next := m.Update(v)
 			queue = append(queue, next)
 		}
@@ -70,6 +71,8 @@ func press(t *testing.T, m *Model, keys ...string) {
 			msg = tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
 		case "backspace":
 			msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
+		case "ctrl+v":
+			msg = tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl}
 		case "ctrl+j":
 			msg = tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl}
 		default:
@@ -710,5 +713,106 @@ func TestReadElsewhereClearsUnread(t *testing.T) {
 	drive(t, m, m.refresh())
 	if got := m.View().WindowTitle; got != "🟡 basecamper (1)" {
 		t.Fatalf("title = %q, want unread again", got)
+	}
+}
+
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPastedPictureIsAttachedNotTyped(t *testing.T) {
+	f, m := start(t)
+	old := readClipboard
+	defer func() { readClipboard = old }()
+	pic := tinyPNG(t)
+	readClipboard = func(context.Context) (clip, error) { return clip{data: pic, mime: "image/png"}, nil }
+	press(t, m, "tab", "enter") // the writable campfire
+
+	// The terminal pastes nothing for a picture: it comes from the clipboard.
+	_, cmd := m.Update(tea.PasteMsg{Content: ""})
+	drive(t, m, cmd)
+	if len(m.chat.staged) != 1 || !strings.HasSuffix(m.chat.staged[0], ".png") {
+		t.Fatalf("staged = %v", m.chat.staged)
+	}
+	path := m.chat.staged[0]
+	if !strings.Contains(screen(m), "pasted-") || m.chat.ta.Value() != "" {
+		t.Fatalf("chip missing or bytes typed:\n%s", screen(m))
+	}
+	press(t, m, "enter")
+	if len(f.Uploaded) != 1 || !strings.Contains(f.Uploaded[0], ":pasted-") {
+		t.Fatalf("Uploaded = %v", f.Uploaded)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Errorf("temporary file left behind: %s", path)
+	}
+
+	// The bytes themselves, pasted: attached when whole, never typed.
+	_, cmd = m.Update(tea.PasteMsg{Content: string(pic)})
+	drive(t, m, cmd)
+	if len(m.chat.staged) != 1 || m.chat.ta.Value() != "" {
+		t.Fatalf("staged = %v, composer = %q", m.chat.staged, m.chat.ta.Value())
+	}
+	press(t, m, "esc")
+	if len(m.chat.staged) != 0 {
+		t.Fatalf("esc kept the file")
+	}
+
+	// Bytes that are no picture, with nothing useful on the clipboard.
+	readClipboard = func(context.Context) (clip, error) { return clip{text: "hello"}, nil }
+	_, cmd = m.Update(tea.PasteMsg{Content: "\x7fELF\x02\x01\x01\x00\x00\x00\x00\x03\x00>\x00\x01"})
+	drive(t, m, cmd)
+	if m.chat.ta.Value() != "" || len(m.chat.staged) != 0 || !strings.Contains(screen(m), "Nothing attached") {
+		t.Fatalf("binary paste: composer = %q\n%s", m.chat.ta.Value(), screen(m))
+	}
+
+	// ctrl+v with text on the clipboard types it; a stray escape is dropped.
+	readClipboard = func(context.Context) (clip, error) { return clip{text: "he\x1bllo"}, nil }
+	press(t, m, "ctrl+v")
+	if got := m.chat.ta.Value(); got != "hello" {
+		t.Fatalf("composer = %q", got)
+	}
+	// Ordinary pasted text still lands in the composer, cleaned.
+	_, cmd = m.Update(tea.PasteMsg{Content: " w\x1borld\r\nbye"})
+	drive(t, m, cmd)
+	if got := m.chat.ta.Value(); got != "hello world\nbye" {
+		t.Fatalf("composer = %q", got)
+	}
+}
+
+func TestDeletedLinesDisappear(t *testing.T) {
+	f, m := fixture()
+	openTest(t, f, m, "mine")
+	room := m.chat.room
+	all := f.RoomLines[room.ID]
+	if len(all) < 20 {
+		t.Fatalf("fixture has %d lines, want two pages", len(all))
+	}
+	newest, mid := all[len(all)-2], all[len(all)-6] // the very last is seconds old, and protected
+	if !strings.Contains(screen(m), "line number 40") {
+		t.Fatalf("line 40 not on screen:\n%s", screen(m))
+	}
+	before := len(m.chat.lines)
+	// Two lines are un-sent in Basecamp: a recent one and one further up.
+	var left []bc.Line
+	for _, l := range all {
+		if l.ID != newest.ID && l.ID != mid.ID {
+			left = append(left, l)
+		}
+	}
+	f.RoomLines[room.ID] = left
+	drive(t, m, m.fetchLines(room, 1))
+	for _, l := range m.chat.lines {
+		if l.ID == newest.ID || l.ID == mid.ID {
+			t.Fatalf("deleted line %d still shown", l.ID)
+		}
+	}
+	// Lines the page shifted in are added; nothing else is lost.
+	if got := len(m.chat.lines); got < before-2 {
+		t.Fatalf("lines = %d, was %d: lost more than the two deleted", got, before)
 	}
 }

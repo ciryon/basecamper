@@ -116,6 +116,7 @@ type linesMsg struct {
 	page  int
 	lines []bc.Line
 	more  bool
+	asked time.Time // when the fetch started
 	err   error
 }
 
@@ -173,10 +174,11 @@ func (m *Model) refresh() tea.Cmd {
 func (m *Model) fetchLines(room bc.Room, page int) tea.Cmd {
 	c := m.client
 	return func() tea.Msg {
+		asked := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		lines, more, err := c.Lines(ctx, room, page)
-		return linesMsg{key: room.Key(), page: page, lines: lines, more: more, err: err}
+		return linesMsg{key: room.Key(), page: page, lines: lines, more: more, asked: asked, err: err}
 	}
 }
 
@@ -453,6 +455,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		c.err = ""
+		c.prune(msg.lines, msg.page, msg.more, msg.asked)
 		c.merge(msg.lines)
 		if !c.loaded || msg.page > c.page {
 			c.more = msg.more
@@ -532,6 +535,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.seen[msg.key] = msg.line.At
 		if msg.file != "" {
 			m.setStatus("Sent "+filepath.Base(msg.file), false)
+			dropPasted(msg.file)
 			return m, m.loadImages(c)
 		}
 		return m, nil
@@ -567,12 +571,45 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.PasteMsg:
 		// A file dragged onto the terminal arrives as its path, pasted.
-		if c := m.chat; c != nil && c.canWrite && c.picker == nil && c.search == nil && m.switcher == nil && !m.help && m.focus != focusSidebar {
+		if m.canAttach() {
 			if files := droppedFiles(msg.Content); len(files) > 0 {
-				c.stage(files...)
+				m.chat.stage(files...)
 				return m, m.setFocus(focusComposer)
 			}
 		}
+		// A pasted picture or file arrives as nothing, or as its bytes, which
+		// must never be typed into a message: attach it instead.
+		if strings.TrimSpace(msg.Content) == "" || notText(msg.Content) {
+			if !m.canAttach() {
+				if msg.Content != "" {
+					m.setStatus("That paste was a file, not text", true)
+				}
+				return m, nil
+			}
+			return m, m.attachPasted(msg.Content, false)
+		}
+		if clean := cleanPaste(msg.Content); clean != msg.Content {
+			return m.Update(tea.PasteMsg{Content: clean})
+		}
+
+	case clipMsg:
+		c := m.chat
+		if c == nil || c.room.Key() != msg.key {
+			for _, f := range msg.files {
+				dropPasted(f)
+			}
+			return m, nil
+		}
+		switch {
+		case msg.err != nil:
+			m.setStatus("Nothing attached: "+errText(msg.err)+" (ctrl+o picks a file)", true)
+		case len(msg.files) > 0:
+			c.stage(msg.files...)
+			return m, m.setFocus(focusComposer)
+		case msg.text != "":
+			c.ta.InsertString(msg.text)
+		}
+		return m, nil
 
 	case openedMsg:
 		if msg.err != nil {
@@ -684,6 +721,9 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if k == "ctrl+o" && m.chat != nil && m.chat.search == nil && m.focus != focusSidebar {
 		return m.openPicker()
+	}
+	if k == "ctrl+v" && m.canAttach() {
+		return m.attachPasted("", m.focus == focusComposer)
 	}
 	if m.chat != nil && m.chat.search != nil {
 		return m.keySearch(msg, k)
@@ -963,6 +1003,7 @@ func (m *Model) keyComposer(msg tea.KeyPressMsg, k string) tea.Cmd {
 			m.setStatus("Edit cancelled", false)
 			return nil
 		case len(c.staged) > 0:
+			dropPasted(c.staged[len(c.staged)-1])
 			c.staged = c.staged[:len(c.staged)-1]
 			return nil
 		}
